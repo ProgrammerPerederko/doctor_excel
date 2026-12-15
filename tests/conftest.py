@@ -1,0 +1,31 @@
+"""Fixtures: planilhas de teste criadas na hora, numa pasta temporária.
+
+Não guardamos .xlsx de teste no repositório: o arquivo binário não mostra
+diferença legível no Git, e aqui fica claro exatamente o que tem dentro.
+"""
+import pytest
+from openpyxl import Workbook
+
+
+@pytest.fixture
+def planilha_com_titulo(tmp_path):
+    """Título e linha em branco antes do cabeçalho, que fica na linha 4."""
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Relatório de Vendas"])
+    ws.append(["Gerado pelo sistema antigo"])
+    ws.append([])
+    ws.append(["Data", "Cliente", "Valor"])
+    ws.append(["05/01/2026", "Ana", "R$ 100,00"])
+    ws.append(["06/01/2026", "Bruno", "N/A"])
+    caminho = tmp_path / "vendas.xlsx"
+    wb.save(caminho)
+    return caminho
+
+
+@pytest.fixture
+def csv_ponto_e_virgula(tmp_path):
+    """CSV no padrão do Excel brasileiro: ponto e vírgula e acento em latin-1."""
+    caminho = tmp_path / "clientes.csv"
+    caminho.write_bytes("nome;cidade\nAna;São Paulo\nBruno;Santos\n".encode("latin-1"))
+    return caminho
