@@ -1,0 +1,129 @@
+"""Ingestão — camada bronze.
+
+Responsabilidade única: ler a planilha e entregar os dados EXATAMENTE como
+vieram, só descobrindo onde está o cabeçalho. Nada de converter tipo,
+tirar espaço ou apagar linha: isso é trabalho das próximas camadas.
+
+Junto com os dados vão os metadados da ingestão (nome do arquivo, hash,
+horário e linha de origem). Eles permitem rastrear qualquer valor tratado
+de volta até a célula original (linhagem).
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+
+EXTENSOES_EXCEL = {".xlsx", ".xlsm"}
+EXTENSAO_CSV = ".csv"
+ENCODINGS_CSV = ("utf-8-sig", "latin-1")  # utf-8 primeiro; Excel BR costuma salvar em latin-1
+LINHAS_PARA_PROCURAR_CABECALHO = 20
+COLUNA_LINHA_ORIGEM = "_linha_origem"
+
+
+class ErroDeIngestao(Exception):
+    """Base de todos os erros desta etapa, para a API tratar de uma vez só."""
+
+
+class FormatoNaoSuportado(ErroDeIngestao):
+    pass
+
+
+class PlanilhaVazia(ErroDeIngestao):
+    pass
+
+
+@dataclass(frozen=True)
+class PlanilhaBruta:
+    dados: pd.DataFrame
+    arquivo: str
+    hash_sha256: str
+    linha_cabecalho: int
+    ingerido_em: datetime
+
+
+def ler_arquivo(caminho: str | Path) -> PlanilhaBruta:
+    caminho = Path(caminho)
+    return ler_planilha(caminho.read_bytes(), caminho.name)
+
+
+def ler_planilha(conteudo: bytes, nome_arquivo: str) -> PlanilhaBruta:
+    """Recebe bytes (e não um caminho) porque no site o arquivo chega pelo upload."""
+    bruto = _carregar_sem_cabecalho(conteudo, nome_arquivo)
+    if bruto.dropna(how="all").empty:
+        raise PlanilhaVazia(f"'{nome_arquivo}' não tem nenhum dado")
+
+    linha_cabecalho = _detectar_linha_cabecalho(bruto)
+    return PlanilhaBruta(
+        dados=_aplicar_cabecalho(bruto, linha_cabecalho),
+        arquivo=nome_arquivo,
+        hash_sha256=hashlib.sha256(conteudo).hexdigest(),
+        linha_cabecalho=linha_cabecalho,
+        ingerido_em=datetime.now(timezone.utc),
+    )
+
+
+def _carregar_sem_cabecalho(conteudo: bytes, nome_arquivo: str) -> pd.DataFrame:
+    extensao = Path(nome_arquivo).suffix.lower()
+    # dtype=object + keep_default_na=False: o pandas não converte nada sozinho.
+    # Sem isso, 'N/A' viraria vazio e '00123' viraria 123 sem ninguém saber.
+    opcoes = {"header": None, "dtype": object, "keep_default_na": False, "na_values": [""]}
+
+    if extensao in EXTENSOES_EXCEL:
+        bruto = pd.read_excel(io.BytesIO(conteudo), **opcoes)
+    elif extensao == EXTENSAO_CSV:
+        texto = _decodificar(conteudo)
+        if not texto.strip():
+            raise PlanilhaVazia(f"'{nome_arquivo}' não tem nenhum dado")
+        # sep=None: o pandas descobre sozinho se o separador é vírgula ou ponto e vírgula
+        bruto = pd.read_csv(io.StringIO(texto), sep=None, engine="python", **opcoes)
+    else:
+        raise FormatoNaoSuportado(f"Formato '{extensao or 'sem extensão'}' não suportado. Use .xlsx ou .csv")
+
+    bruto.index = bruto.index + 1  # índice passa a ser o número da linha no Excel
+    return bruto
+
+
+def _decodificar(conteudo: bytes) -> str:
+    for encoding in ENCODINGS_CSV:
+        try:
+            return conteudo.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise ErroDeIngestao("Não foi possível ler o texto do arquivo")  # latin-1 nunca falha; é só garantia
+
+
+def _pontuar_como_cabecalho(linha: pd.Series) -> float:
+    """Um cabeçalho costuma ter quase todas as células preenchidas, com texto e sem repetição."""
+    preenchidas = linha.dropna()
+    if preenchidas.empty:
+        return 0.0
+    textos = [v for v in preenchidas if isinstance(v, str) and not _parece_numero(v)]
+    taxa_preenchida = len(preenchidas) / len(linha)
+    taxa_texto = len(textos) / len(preenchidas)
+    taxa_unicos = preenchidas.astype(str).nunique() / len(preenchidas)
+    return taxa_preenchida * taxa_texto * taxa_unicos
+
+
+def _parece_numero(texto: str) -> bool:
+    return texto.strip().replace(".", "").replace(",", "").isdigit()
+
+
+def _detectar_linha_cabecalho(bruto: pd.DataFrame) -> int:
+    candidatas = bruto.head(LINHAS_PARA_PROCURAR_CABECALHO)
+    return int(candidatas.apply(_pontuar_como_cabecalho, axis=1).idxmax())
+
+
+def _aplicar_cabecalho(bruto: pd.DataFrame, linha_cabecalho: int) -> pd.DataFrame:
+    nomes = [
+        str(valor) if pd.notna(valor) else f"coluna_{posicao}"
+        for posicao, valor in enumerate(bruto.loc[linha_cabecalho], start=1)
+    ]
+    dados = bruto.loc[linha_cabecalho + 1:].copy()
+    dados.columns = nomes
+    dados[COLUNA_LINHA_ORIGEM] = dados.index
+    return dados.reset_index(drop=True)
