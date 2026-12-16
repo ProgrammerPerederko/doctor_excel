@@ -1,7 +1,7 @@
-# Planilha Doutor
+# Doctor Excel
 
 ## O problema
-Indentificamos um problema em relação a qualidade dos dados que temos hoje em planilhas dos mais diversos tipos.
+Planilhas do dia a dia chegam cheias de problemas: cabeçalho fora do lugar, números salvos como texto, datas em formatos diferentes, linhas duplicadas. Quem analisa esses dados perde horas limpando tudo à mão, e um erro passa despercebido e distorce os indicadores. O Doctor Excel recebe a planilha, mostra cada problema encontrado, corrige com regras que a pessoa escolhe e entrega os principais KPIs..
 
 ## Como rodar
 1. `python -m venv .venv` e ative o ambiente
