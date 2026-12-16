@@ -6,5 +6,6 @@ __pycache__/
 data/
 *.db
 *.sqlite
-.env*.egg-info/
+.env*
+.egg-info/
 *.egg-info/
