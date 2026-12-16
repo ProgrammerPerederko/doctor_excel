@@ -1,0 +1,49 @@
+import pytest
+
+from doctor_excel.ingestao import FormatoNaoSuportado, PlanilhaVazia, ler_arquivo, ler_planilha
+
+
+def test_detecta_cabecalho_abaixo_do_titulo(planilha_com_titulo):
+    bruta = ler_arquivo(planilha_com_titulo)
+    assert bruta.linha_cabecalho == 4
+    assert list(bruta.dados.columns[:3]) == ["Data", "Cliente", "Valor"]
+
+
+def test_preserva_valores_exatamente_como_vieram(planilha_com_titulo):
+    dados = ler_arquivo(planilha_com_titulo).dados
+    assert dados.loc[0, "Valor"] == "R$ 100,00"  # não converteu para número
+    assert dados.loc[1, "Valor"] == "N/A"        # não virou vazio sozinho
+
+
+def test_guarda_a_linha_de_origem_no_excel(planilha_com_titulo):
+    dados = ler_arquivo(planilha_com_titulo).dados
+    assert list(dados["_linha_origem"]) == [5, 6]
+
+
+def test_registra_metadados_da_ingestao(planilha_com_titulo):
+    bruta = ler_arquivo(planilha_com_titulo)
+    assert bruta.arquivo == "vendas.xlsx"
+    assert len(bruta.hash_sha256) == 64
+    assert bruta.ingerido_em.tzinfo is not None  # data com fuso horário
+
+
+def test_mesmo_arquivo_gera_mesmo_hash(planilha_com_titulo):
+    primeira = ler_arquivo(planilha_com_titulo)
+    segunda = ler_arquivo(planilha_com_titulo)
+    assert primeira.hash_sha256 == segunda.hash_sha256
+
+
+def test_le_csv_com_ponto_e_virgula_e_acento(csv_ponto_e_virgula):
+    dados = ler_arquivo(csv_ponto_e_virgula).dados
+    assert list(dados.columns[:2]) == ["nome", "cidade"]
+    assert dados.loc[0, "cidade"] == "São Paulo"
+
+
+def test_formato_nao_suportado_gera_erro():
+    with pytest.raises(FormatoNaoSuportado):
+        ler_planilha(b"qualquer coisa", "relatorio.pdf")
+
+
+def test_planilha_vazia_gera_erro():
+    with pytest.raises(PlanilhaVazia):
+        ler_planilha(b"\n\n", "vazia.csv")
