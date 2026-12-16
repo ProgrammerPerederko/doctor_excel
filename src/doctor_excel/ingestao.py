@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -63,7 +63,7 @@ def ler_planilha(conteudo: bytes, nome_arquivo: str) -> PlanilhaBruta:
         arquivo=nome_arquivo,
         hash_sha256=hashlib.sha256(conteudo).hexdigest(),
         linha_cabecalho=linha_cabecalho,
-        ingerido_em=datetime.now(timezone.utc),
+        ingerido_em=datetime.now(UTC),
     )
 
 
@@ -82,8 +82,9 @@ def _carregar_sem_cabecalho(conteudo: bytes, nome_arquivo: str) -> pd.DataFrame:
         # sep=None: o pandas descobre sozinho se o separador é vírgula ou ponto e vírgula
         bruto = pd.read_csv(io.StringIO(texto), sep=None, engine="python", **opcoes)
     else:
-        raise FormatoNaoSuportado(f"Formato '{extensao or 'sem extensão'}' não suportado. Use .xlsx ou .csv")
-
+                raise FormatoNaoSuportado(
+            f"Formato '{extensao or 'sem extensão'}' não suportado. Use .xlsx ou .csv"
+        )
     bruto.index = bruto.index + 1  # índice passa a ser o número da linha no Excel
     return bruto
 
@@ -94,7 +95,8 @@ def _decodificar(conteudo: bytes) -> str:
             return conteudo.decode(encoding)
         except UnicodeDecodeError:
             continue
-    raise ErroDeIngestao("Não foi possível ler o texto do arquivo")  # latin-1 nunca falha; é só garantia
+        # latin-1 aceita qualquer byte, então nunca chegamos aqui; é só garantia
+    raise ErroDeIngestao("Não foi possível ler o texto do arquivo")
 
 
 def _pontuar_como_cabecalho(linha: pd.Series) -> float:
