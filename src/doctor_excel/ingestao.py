@@ -23,6 +23,7 @@ EXTENSAO_CSV = ".csv"
 ENCODINGS_CSV = ("utf-8-sig", "latin-1")  # utf-8 primeiro; Excel BR costuma salvar em latin-1
 LINHAS_PARA_PROCURAR_CABECALHO = 20
 COLUNA_LINHA_ORIGEM = "_linha_origem"
+PREFIXO_COLUNA_SEM_NOME = "coluna_"
 
 
 class ErroDeIngestao(Exception):
@@ -122,7 +123,7 @@ def _detectar_linha_cabecalho(bruto: pd.DataFrame) -> int:
 
 def _aplicar_cabecalho(bruto: pd.DataFrame, linha_cabecalho: int) -> pd.DataFrame:
     nomes = [
-        str(valor) if pd.notna(valor) else f"coluna_{posicao}"
+        str(valor) if pd.notna(valor) else f"{PREFIXO_COLUNA_SEM_NOME}{posicao}"
         for posicao, valor in enumerate(bruto.loc[linha_cabecalho], start=1)
     ]
     dados = bruto.loc[linha_cabecalho + 1:].copy()
