@@ -1,0 +1,54 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from doctor_excel.api import TAMANHO_MAXIMO_BYTES, app
+
+
+@pytest.fixture
+def cliente():
+    """Um 'navegador de mentira': chama a API sem precisar subir servidor."""
+    return TestClient(app)
+
+
+def enviar(cliente, nome, conteudo):
+    return cliente.post("/diagnostico", files={"arquivo": (nome, conteudo)})
+
+
+def test_saude(cliente):
+    resposta = cliente.get("/saude")
+    assert resposta.status_code == 200
+    assert resposta.json() == {"status": "ok"}
+
+
+def test_diagnostico_de_planilha_valida(cliente, planilha_com_titulo):
+    resposta = enviar(cliente, "vendas.xlsx", planilha_com_titulo.read_bytes())
+    assert resposta.status_code == 200
+    corpo = resposta.json()
+    assert corpo["linha_cabecalho"] == 4
+    assert corpo["total_linhas"] == 2
+    assert corpo["colunas"] == ["Data", "Cliente", "Valor"]  # sem a coluna de controle
+    assert corpo["problemas"] == []
+
+
+def test_problema_vem_com_dimensao_gravidade_e_linhas(cliente):
+    csv = b"Cliente;Valor\nAna;100\nAna;100\n"
+    [problema] = enviar(cliente, "vendas.csv", csv).json()["problemas"]
+    assert problema == {
+        "codigo": "linha_duplicada",
+        "descricao": "1 linha(s) repetida(s)",
+        "dimensao": "unicidade",
+        "gravidade": "alta",
+        "coluna": None,
+        "linhas": [3],
+    }
+
+
+def test_formato_nao_suportado_devolve_422(cliente):
+    resposta = enviar(cliente, "relatorio.pdf", b"%PDF")
+    assert resposta.status_code == 422
+    assert "não suportado" in resposta.json()["detail"]
+
+
+def test_arquivo_grande_demais_devolve_413(cliente):
+    resposta = enviar(cliente, "grande.csv", b"a" * (TAMANHO_MAXIMO_BYTES + 1))
+    assert resposta.status_code == 413
