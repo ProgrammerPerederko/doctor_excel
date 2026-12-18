@@ -9,3 +9,4 @@ data/
 .env*
 .egg-info/
 *.egg-info/
+exemplos/*.xlsx
