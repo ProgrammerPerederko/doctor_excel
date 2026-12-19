@@ -11,6 +11,7 @@ acurácia (valor suspeito de estar errado).
 """
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from enum import StrEnum
 import pandas as pd
 
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PREFIXO_COLUNA_SEM_NOME
+from doctor_excel.tipos import interpretar_numero
 
 
 class Dimensao(StrEnum):
@@ -78,6 +80,39 @@ def _normalizar(nome: str) -> str:
 
 def _so_dados(dados: pd.DataFrame) -> pd.DataFrame:
     return dados.drop(columns=COLUNA_LINHA_ORIGEM)
+
+
+# Uma coluna é "numérica" quando pelo menos 80% dos valores preenchidos são números
+# (de verdade ou em texto). Abaixo disso, é coluna de texto com um número perdido.
+PROPORCAO_COLUNA_NUMERICA = 0.8
+MINIMO_DE_VALORES = 3  # com menos que isso não dá para saber o "tipo" da coluna
+EXEMPLOS_NA_DESCRICAO = 3
+_NUMERO_SIMPLES = re.compile(r"^-?\d+(\.\d+)?$")  # "980", "-3", "12.5"
+
+
+def _e_numero_de_verdade(valor: object) -> bool:
+    # bool herda de int no Python (True == 1), por isso é excluído de propósito
+    return isinstance(valor, int | float) and not isinstance(valor, bool)
+
+
+def _e_numero_em_texto(valor: object) -> bool:
+    return isinstance(valor, str) and interpretar_numero(valor) is not None
+
+
+def _exemplos(valores: pd.Series) -> str:
+    unicos = list(dict.fromkeys(str(v) for v in valores))[:EXEMPLOS_NA_DESCRICAO]
+    return ", ".join(f"'{v}'" for v in unicos)
+
+
+def _colunas_numericas(dados: pd.DataFrame):
+    """Gera (nome, coluna) só das colunas em que a maioria dos valores é número."""
+    for nome, serie in _colunas_de_dados(dados):
+        preenchidos = serie.dropna()
+        if len(preenchidos) < MINIMO_DE_VALORES:
+            continue
+        numericos = preenchidos.map(lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v))
+        if numericos.mean() >= PROPORCAO_COLUNA_NUMERICA:
+            yield nome, serie
 
 
 # ---------- verificações ----------
@@ -151,9 +186,59 @@ class LinhasDuplicadas(Verificacao):
                          linhas=_linhas_origem(dados, mascara))]
 
 
+class NumerosComoTexto(Verificacao):
+    """Número guardado como texto some da soma no Excel, sem aviso nenhum.
+
+    Num CSV todo valor chega como texto, então "980" sozinho não é defeito.
+    Só marcamos quando a coluna mistura números de verdade com números em
+    texto (o caso clássico do Excel), ou quando o texto vem formatado
+    ("R$ 10,00", "15%", "1.234,56"), que nenhuma ferramenta soma direto.
+    """
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_numericas(dados):
+            coluna_mista = serie.map(_e_numero_de_verdade).any()
+            mascara = serie.map(lambda v, mista=coluna_mista: self._e_defeito(v, mista))
+            if mascara.any():
+                problemas.append(Problema(
+                    "numero_como_texto",
+                    f"{mascara.sum()} número(s) salvo(s) como texto, que ficam fora das somas "
+                    f"(ex.: {_exemplos(serie[mascara])})",
+                    Dimensao.VALIDADE, Gravidade.ALTA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+
+    @staticmethod
+    def _e_defeito(valor: object, coluna_mista: bool) -> bool:
+        if not _e_numero_em_texto(valor):
+            return False
+        return coluna_mista or not _NUMERO_SIMPLES.match(valor.strip())
+
+
+class ValoresNaoNumericos(Verificacao):
+    """Texto no meio de uma coluna de números, como "dez" na coluna de quantidade."""
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_numericas(dados):
+            mascara = serie.notna() & ~serie.map(
+                lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v))
+            if mascara.any():
+                problemas.append(Problema(
+                    "valor_nao_numerico",
+                    f"{mascara.sum()} valor(es) que não são número numa coluna numérica "
+                    f"(ex.: {_exemplos(serie[mascara])})",
+                    Dimensao.VALIDADE, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
+    NumerosComoTexto(), ValoresNaoNumericos(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
