@@ -99,6 +99,18 @@ def _e_numero_em_texto(valor: object) -> bool:
     return isinstance(valor, str) and interpretar_numero(valor) is not None
 
 
+# Textos que as pessoas digitam para dizer "não tem valor". Comparados já em
+# minúsculas e sem espaços nas pontas, por isso "N/A", "n/a" e " N/A " batem.
+VAZIOS_DISFARCADOS = frozenset({
+    "n/a", "na", "n.a.", "n/d", "nd", "-", "--", "—", "null", "none", "nan",
+    "?", "s/i", "sem informação", "sem informacao", "vazio",
+})
+
+
+def _e_vazio_disfarcado(valor: object) -> bool:
+    return isinstance(valor, str) and valor.strip().lower() in VAZIOS_DISFARCADOS
+
+
 def _exemplos(valores: pd.Series) -> str:
     unicos = list(dict.fromkeys(str(v) for v in valores))[:EXEMPLOS_NA_DESCRICAO]
     return ", ".join(f"'{v}'" for v in unicos)
@@ -107,7 +119,8 @@ def _exemplos(valores: pd.Series) -> str:
 def _colunas_numericas(dados: pd.DataFrame):
     """Gera (nome, coluna) só das colunas em que a maioria dos valores é número."""
     for nome, serie in _colunas_de_dados(dados):
-        preenchidos = serie.dropna()
+        # vazio disfarçado conta como vazio: não ajuda nem atrapalha a decidir o tipo
+        preenchidos = serie[serie.notna() & ~serie.map(_e_vazio_disfarcado)]
         if len(preenchidos) < MINIMO_DE_VALORES:
             continue
         numericos = preenchidos.map(lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v))
@@ -224,7 +237,8 @@ class ValoresNaoNumericos(Verificacao):
         problemas = []
         for nome, serie in _colunas_numericas(dados):
             mascara = serie.notna() & ~serie.map(
-                lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v))
+                lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v)
+                or _e_vazio_disfarcado(v))  # esse já tem a sua própria verificação
             if mascara.any():
                 problemas.append(Problema(
                     "valor_nao_numerico",
@@ -235,10 +249,27 @@ class ValoresNaoNumericos(Verificacao):
         return problemas
 
 
+class VaziosDisfarcados(Verificacao):
+    """'N/A', '-' e 'null' parecem preenchidos, mas escondem dado que falta."""
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            mascara = serie.map(_e_vazio_disfarcado)
+            if mascara.any():
+                problemas.append(Problema(
+                    "vazio_disfarcado",
+                    f"{mascara.sum()} valor(es) que parecem preenchidos, mas indicam dado "
+                    f"faltando (ex.: {_exemplos(serie[mascara])})",
+                    Dimensao.COMPLETUDE, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
-    NumerosComoTexto(), ValoresNaoNumericos(),
+    NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}

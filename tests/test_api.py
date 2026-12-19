@@ -27,7 +27,8 @@ def test_diagnostico_de_planilha_valida(cliente, planilha_com_titulo):
     assert corpo["linha_cabecalho"] == 4
     assert corpo["total_linhas"] == 2
     assert corpo["colunas"] == ["Data", "Cliente", "Valor"]  # sem a coluna de controle
-    assert corpo["problemas"] == []
+        # a planilha de exemplo tem um "N/A" de propósito na coluna Valor
+    assert [p["codigo"] for p in corpo["problemas"]] == ["vazio_disfarcado"]
 
 
 def test_problema_vem_com_dimensao_gravidade_e_linhas(cliente):
