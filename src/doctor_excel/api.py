@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -18,6 +19,8 @@ from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_plani
 from doctor_excel.qualidade import diagnosticar
 
 TAMANHO_MAXIMO_BYTES = 10 * 1024 * 1024  # 10 MB
+TAMANHO_BLOCO = 1024 * 1024  # lê o upload de 1 em 1 MB
+FOLGA_MULTIPART = 64 * 1024  # o envio pelo formulário carrega cabeçalhos além do arquivo
 PASTA_WEB = Path(__file__).parent / "web"
 
 app = FastAPI(
@@ -49,6 +52,36 @@ class DiagnosticoSaida(BaseModel):
     problemas: list[ProblemaSaida]
 
 
+# ---------- proteção do upload ----------
+
+@app.middleware("http")
+async def barrar_corpo_grande(request: Request, call_next):
+    """Primeira barreira: se o navegador já avisa um tamanho acima do limite
+    (cabeçalho Content-Length), recusa antes de receber o arquivo.
+
+    Não é suficiente sozinha (o cabeçalho pode faltar), por isso a rota também
+    conta os bytes. Em produção, o servidor na frente da API (nginx, plataforma
+    de nuvem) deve ter o próprio limite de tamanho.
+    """
+    tamanho = request.headers.get("content-length")
+    if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART:
+        return JSONResponse(status_code=413, content={"detail": "Arquivo maior que 10 MB"})
+    return await call_next(request)
+
+
+async def ler_com_limite(arquivo: UploadFile) -> bytes:
+    """Lê em blocos e para assim que passa do limite, em vez de carregar tudo
+    na memória para só depois comparar o tamanho."""
+    partes: list[bytes] = []
+    total = 0
+    while bloco := await arquivo.read(TAMANHO_BLOCO):
+        total += len(bloco)
+        if total > TAMANHO_MAXIMO_BYTES:
+            raise HTTPException(status_code=413, detail="Arquivo maior que 10 MB")
+        partes.append(bloco)
+    return b"".join(partes)
+
+
 # ---------- rotas ----------
 
 @app.get("/saude")
@@ -59,9 +92,7 @@ def saude() -> dict[str, str]:
 
 @app.post("/diagnostico", response_model=DiagnosticoSaida)
 async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
-    conteudo = await arquivo.read()
-    if len(conteudo) > TAMANHO_MAXIMO_BYTES:
-        raise HTTPException(status_code=413, detail="Arquivo maior que 10 MB")
+    conteudo = await ler_com_limite(arquivo)
 
     try:
         bruta = ler_planilha(conteudo, arquivo.filename or "")
