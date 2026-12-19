@@ -169,3 +169,27 @@ def test_vazio_disfarcado_em_coluna_numerica_nao_aparece_duas_vezes(bronze):
     resultado = codigos(diagnosticar(dados))
     assert "vazio_disfarcado" in resultado
     assert "valor_nao_numerico" not in resultado
+
+
+# ---------- erros do Excel (issue #27) ----------
+
+def test_erro_do_excel_aponta_coluna_e_linhas(bronze):
+    dados = bronze(["Valor"], [[100.0], ["#REF!"], [50.0], ["#DIV/0!"]])
+    p = problema(diagnosticar(dados), "erro_do_excel")
+    assert p.coluna == "Valor"
+    assert p.linhas == (3, 5)
+    assert p.dimensao is Dimensao.VALIDADE
+    assert p.gravidade is Gravidade.ALTA
+    assert "#REF!" in p.descricao
+
+
+def test_reconhece_erros_em_portugues_e_ingles(bronze):
+    dados = bronze(["Total"], [["#N/D"], ["#N/A"], ["#VALOR!"], ["#VALUE!"], ["#NOME?"]])
+    assert problema(diagnosticar(dados), "erro_do_excel").linhas == (2, 3, 4, 5, 6)
+
+
+def test_erro_do_excel_nao_aparece_como_valor_nao_numerico(bronze):
+    dados = bronze(["Valor"], [[100.0], [200.0], ["#REF!"], [300.0]])
+    resultado = codigos(diagnosticar(dados))
+    assert "erro_do_excel" in resultado
+    assert "valor_nao_numerico" not in resultado
