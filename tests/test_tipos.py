@@ -31,7 +31,9 @@ def test_texto_que_nao_e_numero_devolve_none(texto):
     assert interpretar_numero(texto) is None
 
 
-@pytest.mark.parametrize("texto", ["05/01/2026", "5/1/26", "05-01-2026", "2026-01-05", "05/01/2026 14:30"])
+@pytest.mark.parametrize(
+    "texto", ["05/01/2026", "5/1/26", "05-01-2026", "2026-01-05", "05/01/2026 14:30"]
+)
 def test_reconhece_datas(texto):
     assert parece_data(texto)
 

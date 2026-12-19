@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from doctor_excel.tipos import parece_valor
+
 EXTENSOES_EXCEL = {".xlsx", ".xlsm"}
 EXTENSAO_CSV = ".csv"
 ENCODINGS_CSV = ("utf-8-sig", "latin-1")  # utf-8 primeiro; Excel BR costuma salvar em latin-1
@@ -139,15 +141,11 @@ def _pontuar_como_cabecalho(linha: pd.Series) -> float:
     preenchidas = linha.dropna()
     if preenchidas.empty:
         return 0.0
-    textos = [v for v in preenchidas if isinstance(v, str) and not _parece_numero(v)]
+    textos = [v for v in preenchidas if isinstance(v, str) and not parece_valor(v)]
     taxa_preenchida = len(preenchidas) / len(linha)
     taxa_texto = len(textos) / len(preenchidas)
     taxa_unicos = preenchidas.astype(str).nunique() / len(preenchidas)
     return taxa_preenchida * taxa_texto * taxa_unicos
-
-
-def _parece_numero(texto: str) -> bool:
-    return texto.strip().replace(".", "").replace(",", "").isdigit()
 
 
 def _detectar_linha_cabecalho(bruto: pd.DataFrame) -> int:
