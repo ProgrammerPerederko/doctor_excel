@@ -1,6 +1,13 @@
 import pytest
 
-from doctor_excel.ingestao import FormatoNaoSuportado, PlanilhaVazia, ler_arquivo, ler_planilha
+from doctor_excel import ingestao
+from doctor_excel.ingestao import (
+    ArquivoInvalido,
+    FormatoNaoSuportado,
+    PlanilhaVazia,
+    ler_arquivo,
+    ler_planilha,
+)
 
 
 def test_detecta_cabecalho_abaixo_do_titulo(planilha_com_titulo):
@@ -47,3 +54,22 @@ def test_formato_nao_suportado_gera_erro():
 def test_planilha_vazia_gera_erro():
     with pytest.raises(PlanilhaVazia):
         ler_planilha(b"\n\n", "vazia.csv")
+
+
+def test_excel_corrompido_gera_erro_de_ingestao():
+    with pytest.raises(ArquivoInvalido):
+        ler_planilha(b"isso nao e um excel", "vendas.xlsx")
+
+
+def test_csv_malformado_gera_erro_de_ingestao():
+    with pytest.raises(ArquivoInvalido):
+        ler_planilha(b'a,b\n1,2,3,4\n"aspas sem fechar', "vendas.csv")
+
+
+def test_excel_que_descompacta_demais_e_recusado(planilha_com_titulo, monkeypatch):
+    """Bomba zip: um .xlsx pequeno que vira gigabytes ao abrir. Aqui o limite é baixado
+    para a planilha de teste já passar dele, sem precisar criar um arquivo enorme."""
+    monkeypatch.setattr(ingestao, "TAMANHO_MAXIMO_DESCOMPACTADO", 100)
+    with pytest.raises(ArquivoInvalido, match="descompactado"):
+        ler_arquivo(planilha_com_titulo)
+

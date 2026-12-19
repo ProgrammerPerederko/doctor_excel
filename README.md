@@ -17,5 +17,16 @@ O Doctor Excel recebe a planilha, aponta cada problema e onde ele está, faz o t
 - [ ] Fase 3 — Tratamento (silver)
 - [ ] Fase 4 — Persistência em SQLite
 - [ ] Fase 5 — Análises e KPIs (gold)
-- [ ] Fase 6 — API + site
+- [ ] Fase 6 — API + site *(em andamento: rota de diagnóstico e página de upload prontas)*
 - [ ] Fase 7 — Deploy na nuvem
+
+## Segurança
+- O arquivo enviado é lido em memória e descartado: nada fica salvo no servidor.
+- Uploads acima de 10 MB são recusados antes de serem lidos por inteiro.
+- Planilhas que ficam grandes demais ao descompactar (bomba zip) são recusadas.
+- Nomes de coluna e de arquivo aparecem no site sempre como texto, nunca como HTML (evita XSS).
+
+Não envie planilhas com dados pessoais ou sigilosos para versões públicas do site.
+
+## Licença
+[MIT](LICENSE)

@@ -10,8 +10,10 @@ de volta até a célula original (linhagem).
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
+import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +26,10 @@ ENCODINGS_CSV = ("utf-8-sig", "latin-1")  # utf-8 primeiro; Excel BR costuma sal
 LINHAS_PARA_PROCURAR_CABECALHO = 20
 COLUNA_LINHA_ORIGEM = "_linha_origem"
 PREFIXO_COLUNA_SEM_NOME = "coluna_"
+# Um .xlsx é um zip. Um arquivo de 10 MB pode ser montado para virar gigabytes ao
+# abrir ("bomba zip") e derrubar o servidor. 200 MB descompactados é folga de sobra
+# para uma planilha de verdade.
+TAMANHO_MAXIMO_DESCOMPACTADO = 200 * 1024 * 1024
 
 
 class ErroDeIngestao(Exception):
@@ -36,6 +42,10 @@ class FormatoNaoSuportado(ErroDeIngestao):
 
 class PlanilhaVazia(ErroDeIngestao):
     pass
+
+
+class ArquivoInvalido(ErroDeIngestao):
+    """Arquivo corrompido ou malformado: é erro de quem enviou, não bug nosso."""
 
 
 @dataclass(frozen=True)
@@ -75,19 +85,43 @@ def _carregar_sem_cabecalho(conteudo: bytes, nome_arquivo: str) -> pd.DataFrame:
     opcoes = {"header": None, "dtype": object, "keep_default_na": False, "na_values": [""]}
 
     if extensao in EXTENSOES_EXCEL:
-        bruto = pd.read_excel(io.BytesIO(conteudo), **opcoes)
+        _checar_tamanho_descompactado(conteudo, nome_arquivo)
+        try:
+            bruto = pd.read_excel(io.BytesIO(conteudo), **opcoes)
+        except (ValueError, KeyError, zipfile.BadZipFile) as erro:
+            raise ArquivoInvalido(
+                f"'{nome_arquivo}' parece corrompido ou não é um Excel de verdade"
+            ) from erro
     elif extensao == EXTENSAO_CSV:
         texto = _decodificar(conteudo)
         if not texto.strip():
             raise PlanilhaVazia(f"'{nome_arquivo}' não tem nenhum dado")
-        # sep=None: o pandas descobre sozinho se o separador é vírgula ou ponto e vírgula
-        bruto = pd.read_csv(io.StringIO(texto), sep=None, engine="python", **opcoes)
+        try:
+            # sep=None: o pandas descobre sozinho se o separador é vírgula ou ponto e vírgula
+            bruto = pd.read_csv(io.StringIO(texto), sep=None, engine="python", **opcoes)
+        except (ValueError, csv.Error) as erro:  # ParserError do pandas herda de ValueError
+            raise ArquivoInvalido(
+                f"Não foi possível entender as colunas de '{nome_arquivo}'"
+            ) from erro
     else:
-                raise FormatoNaoSuportado(
+        raise FormatoNaoSuportado(
             f"Formato '{extensao or 'sem extensão'}' não suportado. Use .xlsx ou .csv"
         )
     bruto.index = bruto.index + 1  # índice passa a ser o número da linha no Excel
     return bruto
+
+
+def _checar_tamanho_descompactado(conteudo: bytes, nome_arquivo: str) -> None:
+    """Soma o tamanho que cada parte do zip terá depois de aberta, sem abrir nada."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(conteudo)) as pacote:
+            total = sum(item.file_size for item in pacote.infolist())
+    except zipfile.BadZipFile as erro:
+        raise ArquivoInvalido(
+            f"'{nome_arquivo}' parece corrompido ou não é um Excel de verdade"
+        ) from erro
+    if total > TAMANHO_MAXIMO_DESCOMPACTADO:
+        raise ArquivoInvalido(f"'{nome_arquivo}' fica grande demais quando descompactado")
 
 
 def _decodificar(conteudo: bytes) -> str:
