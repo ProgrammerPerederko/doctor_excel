@@ -8,14 +8,17 @@ e para os testes.
 from __future__ import annotations
 
 from dataclasses import asdict
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
 from doctor_excel.qualidade import diagnosticar
 
 TAMANHO_MAXIMO_BYTES = 10 * 1024 * 1024  # 10 MB
+PASTA_WEB = Path(__file__).parent / "web"
 
 app = FastAPI(
     title="Doctor Excel",
@@ -75,3 +78,8 @@ async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
         colunas=[c for c in bruta.dados.columns if c != COLUNA_LINHA_ORIGEM],
         problemas=[ProblemaSaida(**asdict(p)) for p in diagnosticar(bruta.dados)],
     )
+
+
+# O site (HTML, CSS e JS) é servido pela própria API. Esta linha fica por ÚLTIMO:
+# as rotas acima têm prioridade, e qualquer outro endereço cai nos arquivos da pasta web.
+app.mount("/", StaticFiles(directory=PASTA_WEB, html=True), name="web")
