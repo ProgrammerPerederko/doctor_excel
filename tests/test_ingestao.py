@@ -73,3 +73,17 @@ def test_excel_que_descompacta_demais_e_recusado(planilha_com_titulo, monkeypatc
     with pytest.raises(ArquivoInvalido, match="descompactado"):
         ler_arquivo(planilha_com_titulo)
 
+
+def test_linha_com_datas_e_reais_nao_e_confundida_com_cabecalho():
+    """Bug #9: com uma célula vazia no cabeçalho, a primeira linha de dados empatava
+    (ou vencia), porque data e "R$ 100,00" contavam como texto de cabeçalho."""
+    conteudo = (
+        "Relatório de vendas;;;\n"
+        "Data;Cliente;;Valor\n"
+        "05/01/2026;Ana;Loja;R$ 100,00\n"
+        "06/01/2026;Bia;Site;R$ 250,50\n"
+    ).encode("utf-8")
+    bruta = ler_planilha(conteudo, "vendas.csv")
+    assert bruta.linha_cabecalho == 2  # linha do Excel, contando a partir de 1
+    assert list(bruta.dados.columns[:4]) == ["Data", "Cliente", "coluna_3", "Valor"]
+
