@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
+from openpyxl import load_workbook
 
 from doctor_excel.tipos import parece_valor
 
@@ -94,6 +95,7 @@ def _carregar_sem_cabecalho(conteudo: bytes, nome_arquivo: str) -> pd.DataFrame:
             raise ArquivoInvalido(
                 f"'{nome_arquivo}' parece corrompido ou não é um Excel de verdade"
             ) from erro
+        _recuperar_erros_do_excel(conteudo, bruto)
     elif extensao == EXTENSAO_CSV:
         texto = _decodificar(conteudo)
         if not texto.strip():
@@ -124,6 +126,28 @@ def _checar_tamanho_descompactado(conteudo: bytes, nome_arquivo: str) -> None:
         ) from erro
     if total > TAMANHO_MAXIMO_DESCOMPACTADO:
         raise ArquivoInvalido(f"'{nome_arquivo}' fica grande demais quando descompactado")
+
+
+def _recuperar_erros_do_excel(conteudo: bytes, bruto: pd.DataFrame) -> None:
+    """Devolve o texto das células de erro (#REF!, #DIV/0!) que o pandas apagou.
+
+    O pandas lê uma célula de erro como vazio. Sem esta etapa, uma fórmula
+    quebrada sumiria sem deixar rastro e a qualidade nunca conseguiria apontar.
+    O openpyxl relê o arquivo e marca essas células com data_type "e".
+    Funciona porque o pandas mantém as linhas e colunas vazias do começo, então
+    a posição de cada célula bate com a do Excel.
+    """
+    livro = load_workbook(io.BytesIO(conteudo), read_only=True, data_only=True)
+    try:
+        for linha in livro.worksheets[0].iter_rows():
+            for celula in linha:
+                if celula.data_type != "e":
+                    continue
+                posicao = (celula.row - 1, celula.column - 1)  # Excel conta a partir de 1
+                if posicao[0] < bruto.shape[0] and posicao[1] < bruto.shape[1]:
+                    bruto.iat[posicao] = str(celula.value)
+    finally:
+        livro.close()
 
 
 def _decodificar(conteudo: bytes) -> str:

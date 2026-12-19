@@ -111,6 +111,23 @@ def _e_vazio_disfarcado(valor: object) -> bool:
     return isinstance(valor, str) and valor.strip().lower() in VAZIOS_DISFARCADOS
 
 
+# Erros que o Excel mostra quando uma fórmula quebra, em português e em inglês.
+ERROS_DO_EXCEL = frozenset({
+    "#REF!", "#DIV/0!", "#N/D", "#N/A", "#VALOR!", "#VALUE!", "#NOME?", "#NAME?",
+    "#NÚM!", "#NUM!", "#NULO!", "#NULL!", "#DESPEJAR!", "#SPILL!", "#CALC!",
+})
+
+
+def _e_erro_do_excel(valor: object) -> bool:
+    return isinstance(valor, str) and valor.strip().upper() in ERROS_DO_EXCEL
+
+
+def _tem_verificacao_propria(valor: object) -> bool:
+    """Vazios disfarçados e erros do Excel são apontados pelas suas próprias
+    verificações, então as verificações de coluna numérica os ignoram."""
+    return _e_vazio_disfarcado(valor) or _e_erro_do_excel(valor)
+
+
 def _exemplos(valores: pd.Series) -> str:
     unicos = list(dict.fromkeys(str(v) for v in valores))[:EXEMPLOS_NA_DESCRICAO]
     return ", ".join(f"'{v}'" for v in unicos)
@@ -119,8 +136,8 @@ def _exemplos(valores: pd.Series) -> str:
 def _colunas_numericas(dados: pd.DataFrame):
     """Gera (nome, coluna) só das colunas em que a maioria dos valores é número."""
     for nome, serie in _colunas_de_dados(dados):
-        # vazio disfarçado conta como vazio: não ajuda nem atrapalha a decidir o tipo
-        preenchidos = serie[serie.notna() & ~serie.map(_e_vazio_disfarcado)]
+        # vazio disfarçado e erro do Excel não ajudam nem atrapalham a decidir o tipo
+        preenchidos = serie[serie.notna() & ~serie.map(_tem_verificacao_propria)]
         if len(preenchidos) < MINIMO_DE_VALORES:
             continue
         numericos = preenchidos.map(lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v))
@@ -238,7 +255,7 @@ class ValoresNaoNumericos(Verificacao):
         for nome, serie in _colunas_numericas(dados):
             mascara = serie.notna() & ~serie.map(
                 lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v)
-                or _e_vazio_disfarcado(v))  # esse já tem a sua própria verificação
+                or _tem_verificacao_propria(v))
             if mascara.any():
                 problemas.append(Problema(
                     "valor_nao_numerico",
@@ -266,10 +283,28 @@ class VaziosDisfarcados(Verificacao):
         return problemas
 
 
+class ErrosDoExcel(Verificacao):
+    """Fórmula quebrada (#REF!, #DIV/0!): o valor que deveria estar ali se perdeu."""
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            mascara = serie.map(_e_erro_do_excel)
+            if mascara.any():
+                problemas.append(Problema(
+                    "erro_do_excel",
+                    f"{mascara.sum()} erro(s) de fórmula do Excel no lugar do valor "
+                    f"(ex.: {_exemplos(serie[mascara])})",
+                    Dimensao.VALIDADE, Gravidade.ALTA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
+    ErrosDoExcel(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
