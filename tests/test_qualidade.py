@@ -82,3 +82,59 @@ def test_problemas_mais_graves_vem_primeiro(bronze):
     gravidades = [p.gravidade for p in diagnosticar(dados)]
     assert gravidades == sorted(gravidades, key=["alta", "media", "baixa"].index)
     assert gravidades[0] == Gravidade.ALTA
+
+
+# ---------- números salvos como texto (issue #4) ----------
+
+def problema(problemas, codigo):
+    encontrados = [p for p in problemas if p.codigo == codigo]
+    assert len(encontrados) == 1, f"esperava 1 problema '{codigo}', veio {codigos(problemas)}"
+    return encontrados[0]
+
+
+def test_numero_como_texto_no_meio_de_numeros_de_verdade(bronze):
+    """O caso clássico do Excel: a soma da coluna ignora os valores em texto sem avisar."""
+    dados = bronze(["Valor"], [[100.0], ["R$ 1.234,56"], [50.5], ["980,10"]])
+    p = problema(diagnosticar(dados), "numero_como_texto")
+    assert p.coluna == "Valor"
+    assert p.linhas == (3, 5)
+    assert p.dimensao is Dimensao.VALIDADE
+    assert p.gravidade is Gravidade.ALTA
+    assert "R$ 1.234,56" in p.descricao  # mostra um exemplo do que foi encontrado
+
+
+def test_reconhece_padrao_americano_percentual_e_negativo_entre_parenteses(bronze):
+    dados = bronze(["Ajuste"], [[1.0], ["1,234.56"], ["15%"], ["(150,00)"], [2.0]])
+    assert problema(diagnosticar(dados), "numero_como_texto").linhas == (3, 4, 5)
+
+
+def test_csv_com_numeros_simples_nao_e_problema(bronze):
+    """Num CSV tudo chega como texto: '980' sozinho é normal, não defeito."""
+    dados = bronze(["Qtd"], [["10"], ["20"], ["980"]])
+    assert "numero_como_texto" not in codigos(diagnosticar(dados))
+
+
+def test_csv_com_numeros_formatados_e_problema(bronze):
+    dados = bronze(["Valor"], [["R$ 10,00"], ["R$ 20,00"], ["R$ 30,00"]])
+    assert problema(diagnosticar(dados), "numero_como_texto").linhas == (2, 3, 4)
+
+
+def test_texto_que_nao_e_numero_em_coluna_numerica(bronze):
+    dados = bronze(["Qtd"], [[1], [2], ["dez"], [4], [5]])
+    p = problema(diagnosticar(dados), "valor_nao_numerico")
+    assert p.coluna == "Qtd"
+    assert p.linhas == (4,)
+    assert p.dimensao is Dimensao.VALIDADE
+    assert "dez" in p.descricao
+
+
+def test_coluna_de_texto_com_um_numero_perdido_nao_e_coluna_numerica(bronze):
+    dados = bronze(["Cliente"], [["Ana"], ["Bia"], ["Caio"], ["123"]])
+    resultado = codigos(diagnosticar(dados))
+    assert "valor_nao_numerico" not in resultado
+    assert "numero_como_texto" not in resultado
+
+
+def test_datas_nao_contam_como_numero(bronze):
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["ontem"]])
+    assert diagnosticar(dados) == []
