@@ -138,3 +138,34 @@ def test_coluna_de_texto_com_um_numero_perdido_nao_e_coluna_numerica(bronze):
 def test_datas_nao_contam_como_numero(bronze):
     dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["ontem"]])
     assert diagnosticar(dados) == []
+
+
+# ---------- vazios disfarçados (issue #6) ----------
+
+def test_vazio_disfarcado_aponta_coluna_valores_e_linhas(bronze):
+    dados = bronze(["Região"], [["Sul"], ["N/A"], ["Norte"], ["-"]])
+    p = problema(diagnosticar(dados), "vazio_disfarcado")
+    assert p.coluna == "Região"
+    assert p.linhas == (3, 5)
+    assert p.dimensao is Dimensao.COMPLETUDE
+    assert p.gravidade is Gravidade.MEDIA
+    assert "'N/A'" in p.descricao and "'-'" in p.descricao
+
+
+def test_ignora_maiusculas_e_espacos(bronze):
+    dados = bronze(["Cliente"], [["Ana"], ["  null "], ["n/a"], ["NA"]])
+    assert problema(diagnosticar(dados), "vazio_disfarcado").linhas == (3, 4, 5)
+
+
+def test_texto_comum_nao_e_vazio_disfarcado(bronze):
+    """'Nadia' começa com 'na', mas não é 'NA'."""
+    dados = bronze(["Cliente"], [["Nadia"], ["Ana-Clara"], ["Nonato"]])
+    assert "vazio_disfarcado" not in codigos(diagnosticar(dados))
+
+
+def test_vazio_disfarcado_em_coluna_numerica_nao_aparece_duas_vezes(bronze):
+    """O 'N/A' é vazio disfarçado, não 'valor que não é número'."""
+    dados = bronze(["Valor"], [[100.0], [200.0], ["N/A"], [300.0]])
+    resultado = codigos(diagnosticar(dados))
+    assert "vazio_disfarcado" in resultado
+    assert "valor_nao_numerico" not in resultado
