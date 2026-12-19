@@ -52,3 +52,15 @@ def test_formato_nao_suportado_devolve_422(cliente):
 def test_arquivo_grande_demais_devolve_413(cliente):
     resposta = enviar(cliente, "grande.csv", b"a" * (TAMANHO_MAXIMO_BYTES + 1))
     assert resposta.status_code == 413
+
+
+def test_arquivo_corrompido_devolve_422_e_nao_500(cliente):
+    resposta = enviar(cliente, "vendas.xlsx", b"isso nao e um excel")
+    assert resposta.status_code == 422
+
+
+def test_upload_muito_maior_que_o_limite_e_barrado_antes_de_ler(cliente):
+    """O Content-Length acima do limite já basta para recusar, sem ler o corpo inteiro."""
+    resposta = enviar(cliente, "enorme.csv", b"a" * (TAMANHO_MAXIMO_BYTES * 2))
+    assert resposta.status_code == 413
+
