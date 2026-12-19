@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Doctor Excel · Diagnóstico de planilhas</title>
+  <meta name="description" content="Envie uma planilha e veja cada problema de qualidade de dados, onde ele está e quanto ele pesa.">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/estilo.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topo">
+    <a class="marca" href="/" aria-label="Doctor Excel, página inicial">
+      <img src="/favicon.svg" alt="" width="36" height="36">
+      <span>Doctor <strong>Excel</strong></span>
+    </a>
+    <nav aria-label="Principal">
+      <a href="/" aria-current="page">Diagnosticar</a>
+      <span class="em-breve" title="Chega na Fase 4, com o SQLite">Histórico</span>
+    </nav>
+  </header>
+
+  <main>
+    <!-- 1. Envio -->
+    <section id="tela-envio" class="tela">
+      <div class="hero">
+        <p class="selo">Diagnóstico de qualidade de dados</p>
+        <h1>Sua planilha passou no check-up?</h1>
+        <p class="sub">Envie um Excel ou CSV. O Doctor Excel encontra cabeçalho fora do lugar, linhas repetidas,
+          colunas duplicadas e outros problemas, e mostra exatamente onde cada um está.</p>
+      </div>
+
+      <label id="zona" class="zona" for="arquivo">
+        <input id="arquivo" type="file" accept=".xlsx,.xlsm,.csv" class="visualmente-oculto">
+        <span class="zona-icone" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+        </span>
+        <span class="zona-titulo">Arraste sua planilha aqui</span>
+        <span class="zona-detalhe">.xlsx ou .csv · até 10 MB</span>
+        <span class="botao botao-secundario">Escolher arquivo</span>
+      </label>
+    </section>
+
+    <!-- 2. Carregando -->
+    <section id="tela-carregando" class="tela" hidden>
+      <div class="cartao cartao-central">
+        <span class="spinner" aria-hidden="true"></span>
+        <h2>Examinando sua planilha…</h2>
+        <p class="mono suave" id="carregando-arquivo"></p>
+        <p class="suave">Lendo o arquivo, achando o cabeçalho e verificando a qualidade dos dados.</p>
+      </div>
+    </section>
+
+    <!-- 3. Erro -->
+    <section id="tela-erro" class="tela" hidden>
+      <div class="cartao cartao-central">
+        <span class="icone-circulo icone-erro" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+        </span>
+        <h2>Não conseguimos ler esse arquivo</h2>
+        <p class="suave">O Doctor Excel aceita planilhas .xlsx e .csv de até 10 MB.</p>
+        <p class="mensagem-erro mono" id="erro-mensagem"></p>
+        <button class="botao botao-primario" data-acao="recomecar">Enviar outro arquivo</button>
+      </div>
+    </section>
+
+    <!-- 4. Diagnóstico -->
+    <section id="tela-diagnostico" class="tela" hidden>
+      <div class="cabecalho">
+        <div>
+          <h1 id="diag-titulo"></h1>
+          <p class="suave" id="diag-meta"></p>
+        </div>
+        <button class="botao botao-secundario" data-acao="recomecar">Enviar outra planilha</button>
+      </div>
+
+      <div class="grade">
+        <aside class="cartao resumo" aria-labelledby="resumo-titulo">
+          <p class="rotulo" id="resumo-titulo">Resumo</p>
+          <p class="total"><span id="resumo-total"></span> <span class="suave" id="resumo-total-rotulo"></span></p>
+          <p id="resumo-status" class="status"></p>
+          <hr>
+          <h3>Por gravidade</h3>
+          <ul id="resumo-gravidade" class="lista-contagem"></ul>
+          <hr>
+          <h3>Por dimensão de qualidade</h3>
+          <ul id="resumo-dimensao" class="lista-contagem"></ul>
+        </aside>
+
+        <div class="problemas">
+          <div class="filtros" role="group" aria-label="Filtrar por gravidade" id="filtros"></div>
+          <div id="lista-problemas" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
