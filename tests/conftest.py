@@ -44,3 +44,13 @@ def bronze():
         dados["_linha_origem"] = range(primeira_linha, primeira_linha + len(dados))
         return dados
     return _criar
+
+
+@pytest.fixture(autouse=True)
+def _zerar_limite_de_envios():
+    """Todos os testes enviam do mesmo "IP de teste". Sem zerar a contagem antes de
+    cada teste, os envios de um teste estourariam o limite (#77) dos seguintes."""
+    from doctor_excel.api import limitador
+
+    limitador.zerar()
+

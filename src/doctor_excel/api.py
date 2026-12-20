@@ -7,10 +7,12 @@ e para os testes.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
-from collections import Counter
+import time
+from collections import Counter, deque
 from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import date
@@ -213,6 +215,83 @@ class LimiteDeCorpo:
 
 MENSAGEM_ARQUIVO_GRANDE = "Arquivo maior que 10 MB"
 app.add_middleware(LimiteDeCorpo, maximo=TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART)
+
+
+# ---------- limite de envios por IP ----------
+
+class LimitadorDeEnvios:
+    """Janela deslizante: cada IP pode fazer `maximo` envios a cada `janela` segundos.
+
+    Fica em memória, o que basta para um servidor só. Com vários servidores, cada um
+    teria a sua contagem, e aí o certo seria guardar a contagem num lugar compartilhado
+    (como o Redis).
+    """
+
+    def __init__(self, maximo: int, janela: float = 60.0, relogio=time.monotonic):
+        self.maximo = maximo
+        self.janela = janela
+        self.relogio = relogio  # nos testes, um relógio de mentira controla o tempo
+        self.envios: dict[str, deque[float]] = {}
+        self._ultima_limpeza = float("-inf")
+
+    def zerar(self) -> None:
+        self.envios.clear()
+
+    def esperar(self, ip: str) -> int:
+        """Registra o envio e devolve 0. Se o IP passou do limite, não registra e
+        devolve quantos segundos faltam para o envio mais antigo sair da janela."""
+        agora = self.relogio()
+        self._esquecer_ips_parados(agora)
+        fila = self.envios.setdefault(ip, deque())
+        while fila and fila[0] <= agora - self.janela:
+            fila.popleft()
+        if len(fila) >= self.maximo:
+            return max(1, math.ceil(fila[0] + self.janela - agora))
+        fila.append(agora)
+        return 0
+
+    def _esquecer_ips_parados(self, agora: float) -> None:
+        """Sem isto, o dicionário guardaria para sempre todo IP que já enviou algo.
+        A limpeza roda no máximo uma vez por janela, para não pesar em todo envio."""
+        if agora - self._ultima_limpeza < self.janela:
+            return
+        self._ultima_limpeza = agora
+        parados = [ip for ip, fila in self.envios.items()
+                   if not fila or fila[-1] <= agora - self.janela]
+        for ip in parados:
+            del self.envios[ip]
+
+
+class LimiteDeEnvios:
+    """Middleware ASGI: aplica o limitador só aos envios (POST). Abrir o site e as
+    consultas não contam.
+
+    O IP vem da conexão (scope["client"]), e não do cabeçalho X-Forwarded-For, que
+    qualquer um pode falsificar. No deploy atrás de um proxy, o uvicorn deve rodar com
+    --proxy-headers e --forwarded-allow-ips só com o IP do proxy: aí ele mesmo coloca
+    o IP verdadeiro do visitante em scope["client"].
+    """
+
+    def __init__(self, app, limitador: LimitadorDeEnvios):
+        self.app = app
+        self.limitador = limitador
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] == "POST":
+            ip = (scope.get("client") or ("desconhecido", 0))[0]
+            if segundos := self.limitador.esperar(ip):
+                resposta = JSONResponse(
+                    status_code=429,
+                    content={"detail": f"Muitos envios seguidos. Tente de novo em {segundos} "
+                                       f"segundo{'s' if segundos > 1 else ''}."},
+                    headers={"Retry-After": str(segundos)})
+                return await resposta(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+limitador = LimitadorDeEnvios(maximo=int(os.environ.get("DOCTOR_EXCEL_ENVIOS_POR_MINUTO", "20")))
+# Adicionado por último = roda primeiro: recusa o envio antes de receber o arquivo.
+app.add_middleware(LimiteDeEnvios, limitador=limitador)
 
 
 async def ler_com_limite(arquivo: UploadFile) -> bytes:
