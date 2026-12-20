@@ -35,7 +35,10 @@ DURACAO_DO_LINK = timedelta(hours=24)
 # Quem não confirma o e-mail nesse prazo tem a conta apagada: não guardamos o e-mail de
 # quem nunca usou o site (e nem o de quem foi cadastrado por outra pessoa).
 PRAZO_PARA_CONFIRMAR = timedelta(days=7)
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Cada parte do domínio é um bloco sem ponto, separado por pontos. Sem ambiguidade, o
+# tempo é linear: a versão antiga ([^@\s]+\.[^@\s]+) podia levar tempo polinomial com
+# entradas maliciosas (ReDoS, apontado pelo CodeQL).
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$")
 # As senhas mais usadas no Brasil e no mundo. Uma lista curta já barra os chutes mais óbvios.
 _SENHAS_COMUNS = frozenset({
     "12345678", "123456789", "1234567890", "87654321", "11111111", "00000000",
