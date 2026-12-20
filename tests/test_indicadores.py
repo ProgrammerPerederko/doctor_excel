@@ -1,13 +1,13 @@
 """Indicadores (camada gold): KPIs calculados a partir da silver."""
 from datetime import datetime
 
-from doctor_excel.areas import Area
 from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.tratamento import tratar
 
 
 def _vendas(bronze):
-    return tratar(bronze(["Data da Venda", "Região", "Cliente", "Valor (R$)"], [
+    """Sem colunas típicas de uma área: os KPIs gerais aparecem completos."""
+    return tratar(bronze(["Data", "Setor", "Responsável", "Valor (R$)"], [
         [datetime(2026, 1, 5), "Sul", "Ana", 100.0],
         [datetime(2026, 1, 20), "Norte", "Bia", 50.0],
         [datetime(2026, 2, 3), "Sul", "Caio", 300.0],
@@ -39,13 +39,13 @@ def test_evolucao_por_mes(bronze):
 
 
 def test_ranking_por_categoria_com_poucas_opcoes(bronze):
-    ranking = _por_nome(gerar_relatorio(_vendas(bronze)))["Valor (R$) por Região"]
+    ranking = _por_nome(gerar_relatorio(_vendas(bronze)))["Valor (R$) por Setor"]
     assert ranking.detalhe == (("Sul", 425.0), ("Norte", 50.0), ("Sudeste", 25.0))
 
 
 def test_coluna_com_um_valor_diferente_por_linha_nao_vira_ranking(bronze):
-    """Cliente tem 5 nomes em 5 linhas: um ranking assim não diz nada."""
-    assert "Valor (R$) por Cliente" not in _por_nome(gerar_relatorio(_vendas(bronze)))
+    """Responsável tem 5 nomes em 5 linhas: um ranking assim não diz nada."""
+    assert "Valor (R$) por Responsável" not in _por_nome(gerar_relatorio(_vendas(bronze)))
 
 
 def test_sem_coluna_numerica_o_ranking_conta_registros(bronze):
@@ -62,5 +62,7 @@ def test_todo_indicador_explica_o_que_mede_e_como_e_calculado(bronze):
         assert indicador.o_que_mede and indicador.formula
 
 
-def test_relatorio_traz_a_area(bronze):
-    assert gerar_relatorio(_vendas(bronze)).area.area is Area.VENDAS
+def test_planilha_sem_area_reconhecivel_fica_so_com_os_kpis_gerais(bronze):
+    relatorio = gerar_relatorio(_vendas(bronze))
+    assert relatorio.area is None
+    assert {i.area for i in relatorio.indicadores} == {"geral"}
