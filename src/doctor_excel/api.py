@@ -114,10 +114,13 @@ class MotivoSaida(BaseModel):
 
 
 class TratamentoSaida(BaseModel):
-    """Repare que não há nenhum id do banco aqui: com um id sequencial, alguém
-    poderia pedir o tratamento de outra pessoa só trocando o número (IDOR)."""
+    """Repare no que NÃO está aqui:
+    - nenhum id do banco: com um id sequencial, alguém poderia pedir o tratamento de
+      outra pessoa só trocando o número (IDOR);
+    - nada que diga se o arquivo já tinha sido enviado: senão, bastaria enviar a cópia
+      de uma planilha confidencial para descobrir se outra pessoa já a enviou.
+    """
     arquivo: str
-    reaproveitado: bool
     linhas_antes: int
     linhas_depois: int
     area: AreaSaida | None
@@ -274,7 +277,6 @@ def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
     area = relatorio.area
     return TratamentoSaida(
         arquivo=nome,
-        reaproveitado=feito.reaproveitado,
         linhas_antes=linhas_antes,
         linhas_depois=len(feito.tratamento.dados),
         area=AreaSaida(

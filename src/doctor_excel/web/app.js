@@ -308,7 +308,6 @@ function mostrarResultado(dados) {
   $("#res-titulo").textContent = `Resultado de ${dados.arquivo}`;
   const partes = [`${dados.linhas_antes} linhas → ${dados.linhas_depois} linhas`,
     `${dados.total_alteracoes} ${dados.total_alteracoes === 1 ? "alteração" : "alterações"}`];
-  if (dados.reaproveitado) partes.push("resultado reaproveitado: este arquivo já tinha sido tratado assim");
   $("#res-meta").textContent = partes.join(" · ");
 
   desenharArea(dados.area);
