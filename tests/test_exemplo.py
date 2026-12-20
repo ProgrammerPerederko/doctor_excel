@@ -59,3 +59,26 @@ def test_tratamento_da_planilha_de_exemplo(diagnostico):
     # e não chegam à conversão como "não é número"
     falhas = {a.antes for a in resultado.alteracoes if "não é" in a.motivo}
     assert falhas == {"ontem", "dez"}
+
+
+def test_planilha_de_logistica_de_exemplo():
+    """Demonstração dos KPIs de logística com o gerador de entregas."""
+    from doctor_excel.areas import Area
+    from doctor_excel.indicadores import gerar_relatorio
+    from doctor_excel.tratamento import tratar
+
+    gerador = GERADOR.parent / "gerar_entregas_zuadas.py"
+    saida = subprocess.run([sys.executable, str(gerador)], check=True,
+                           capture_output=True, text=True)
+    planilha = ler_arquivo(Path(saida.stdout.strip()))
+    codigos = {p.codigo for p in diagnosticar(planilha.dados)}
+    assert {"linha_duplicada", "vazio_disfarcado", "data_em_formato_diferente"} <= codigos
+
+    relatorio = gerar_relatorio(tratar(planilha.dados))
+    assert relatorio.area.area is Area.LOGISTICA
+    kpis = {i.nome: i for i in relatorio.indicadores}
+    assert 0 < kpis["OTD (entregas no prazo)"].valor < 100
+    assert kpis["Entregas pendentes"].valor == 3
+    # o gerador faz a Rodo Sul ser a mais pontual e a TransBrasil a menos
+    ranking = [nome for nome, _ in kpis["OTD por Transportadora"].detalhe]
+    assert ranking[0] == "Rodo Sul" and ranking[-1] == "TransBrasil"
