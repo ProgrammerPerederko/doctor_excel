@@ -102,3 +102,20 @@ CREATE TABLE IF NOT EXISTS confirmacoes_email (
     expira_em   TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_confirmacoes_usuario ON confirmacoes_email (usuario_id);
+
+-- Histórico de cada conta: só o resumo de cada planilha, nunca o conteúdo.
+-- Vai embora junto com a conta (ON DELETE CASCADE).
+CREATE TABLE IF NOT EXISTS historico (
+    id                INTEGER PRIMARY KEY,
+    usuario_id        INTEGER NOT NULL REFERENCES usuarios (id) ON DELETE CASCADE,
+    criado_em         TEXT    NOT NULL,
+    tipo              TEXT    NOT NULL CHECK (tipo IN ('diagnostico', 'tratamento')),
+    arquivo           TEXT    NOT NULL,
+    linhas            INTEGER NOT NULL,
+    problemas         TEXT    NOT NULL,   -- JSON: {"alta": 2, "media": 1, "baixa": 0}
+    area              TEXT,
+    indicadores       TEXT    NOT NULL,   -- JSON: [{"nome", "valor", "unidade"}]
+    linhas_depois     INTEGER,
+    total_alteracoes  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_historico_usuario ON historico (usuario_id, id);

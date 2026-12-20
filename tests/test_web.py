@@ -162,3 +162,20 @@ def test_aviso_de_confirmacao_com_reenviar(cliente):
     js = cliente.get("/app.js").text
     assert '"/contas/confirmacao"' in js
     assert "aviso-conta-texto\").textContent" in js
+
+
+def test_tela_de_historico(cliente):
+    html = _html(cliente)
+    assert 'id="tela-historico"' in html
+    assert 'data-acao="ir-historico"' in html
+    assert "em-breve" not in html  # o histórico deixou de ser "em breve"
+    js = cliente.get("/app.js").text
+    assert '"/historico"' in js
+    # o nome do arquivo vem de quem enviou: nada de innerHTML no histórico
+    inicio = js.index("function criarItemDoHistorico")
+    trecho = js[inicio:js.index("async function apagarDoHistorico")]
+    assert "innerHTML" not in trecho
+
+
+def test_aviso_de_privacidade_fala_do_historico(cliente):
+    assert "o histórico guarda só um resumo" in _html(cliente)
