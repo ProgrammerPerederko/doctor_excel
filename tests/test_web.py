@@ -54,3 +54,16 @@ def test_site_mostra_os_espacos_escondidos_no_nome_da_coluna(cliente):
     script = cliente.get("/app.js").text
     assert "function mostrarEspacos" in script
     assert "p.coluna.trim()" not in script
+
+
+def test_site_tem_a_tela_de_resultado_do_tratamento(cliente):
+    pagina = cliente.get("/").text
+    for trecho in ('id="tela-resultado"', 'id="form-tratamento"', 'data-formato="xlsx"',
+                   'data-formato="csv"', 'name="limpar_outliers"'):
+        assert trecho in pagina
+
+
+def test_opcoes_desmarcadas_sao_enviadas_como_false(cliente):
+    """Checkbox desmarcado não vai no formulário: sem isso, a API usaria o padrão (true)."""
+    script = cliente.get("/app.js").text
+    assert 'caixa.checked ? "true" : "false"' in script

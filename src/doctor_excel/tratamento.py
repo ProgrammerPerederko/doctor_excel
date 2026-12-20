@@ -148,8 +148,20 @@ class ResultadoTratamento:
     alteracoes: list[Alteracao]
 
 
+def _texto_curto(valor: object) -> str:
+    """Valor como uma pessoa escreveria: 24/01/2026 (e não 2026-01-24 00:00:00),
+    45039 (e não 45039.0)."""
+    if isinstance(valor, date):
+        return valor.strftime("%d/%m/%Y")
+    if isinstance(valor, float):
+        if valor.is_integer():
+            return str(int(valor))
+        return f"{valor:.2f}".replace(".", ",")
+    return str(valor)
+
+
 def _resumo_da_linha(linha: pd.Series) -> str:
-    return " | ".join(str(v) for v in linha if pd.notna(v))
+    return " | ".join(_texto_curto(v) for v in linha if pd.notna(v))
 
 
 def _remover_linhas(dados, mascara, motivo, alteracoes):

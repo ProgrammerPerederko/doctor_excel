@@ -1,8 +1,10 @@
-// Doctor Excel — página de upload e diagnóstico.
+// Doctor Excel — upload, diagnóstico, tratamento e indicadores.
 // JavaScript puro, sem framework e sem etapa de build: o navegador lê este arquivo direto.
 "use strict";
 
 const ROTA_DIAGNOSTICO = "/diagnostico";
+const ROTA_TRATAMENTO = "/tratamento";
+const ROTA_DOWNLOAD = "/tratamento/download";
 const TAMANHO_MAXIMO = 10 * 1024 * 1024; // o mesmo limite da API
 const EXTENSOES = [".xlsx", ".xlsm", ".csv"];
 
@@ -40,6 +42,11 @@ const TITULOS = {
 const $ = (seletor) => document.querySelector(seletor);
 let problemasAtuais = [];
 let filtroAtual = "todos";
+let arquivoAtual = null;   // guardado para tratar e baixar sem pedir o arquivo de novo
+let opcoesAtuais = null;
+
+const MOEDA = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const NUMERO = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 
 // ---------- navegação entre telas ----------
 function mostrar(idTela) {
@@ -61,8 +68,9 @@ async function enviar(arquivo) {
   const erro = validar(arquivo);
   if (erro) return mostrarErro(erro);
 
-  $("#carregando-arquivo").textContent = arquivo.name;
-  mostrar("tela-carregando");
+  arquivoAtual = arquivo;
+  mostrarCarregando("Examinando sua planilha…",
+    "Lendo o arquivo, achando o cabeçalho e verificando a qualidade dos dados.");
 
   const corpo = new FormData();
   corpo.append("arquivo", arquivo);
@@ -74,6 +82,13 @@ async function enviar(arquivo) {
   } catch {
     mostrarErro("Não foi possível falar com o servidor. Confira se a API está rodando.");
   }
+}
+
+function mostrarCarregando(titulo, texto) {
+  $("#carregando-titulo").textContent = titulo;
+  $("#carregando-texto").textContent = texto;
+  $("#carregando-arquivo").textContent = arquivoAtual ? arquivoAtual.name : "";
+  mostrar("tela-carregando");
 }
 
 function mostrarErro(mensagem) {
@@ -159,6 +174,190 @@ function desenharLista() {
   }
 }
 
+// ---------- tratamento ----------
+// Checkbox desmarcado NÃO vai no formulário. Se o formulário fosse enviado direto,
+// a API usaria o padrão (true) e desmarcar não teria efeito. Por isso cada opção
+// é enviada explicitamente como "true" ou "false".
+function lerOpcoes() {
+  const opcoes = {};
+  for (const caixa of document.querySelectorAll("#form-tratamento input[type=checkbox]")) {
+    opcoes[caixa.name] = caixa.checked ? "true" : "false";
+  }
+  return opcoes;
+}
+
+function corpoDoEnvio() {
+  const corpo = new FormData();
+  corpo.append("arquivo", arquivoAtual);
+  for (const [nome, valor] of Object.entries(opcoesAtuais)) corpo.append(nome, valor);
+  return corpo;
+}
+
+async function tratar() {
+  opcoesAtuais = lerOpcoes();
+  mostrarCarregando("Tratando sua planilha…",
+    "Corrigindo os problemas escolhidos, reconhecendo a área e calculando os indicadores.");
+  try {
+    const resposta = await fetch(ROTA_TRATAMENTO, { method: "POST", body: corpoDoEnvio() });
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) return mostrarErro(dados.detail || `Erro ${resposta.status} no servidor.`);
+    mostrarResultado(dados);
+  } catch {
+    mostrarErro("Não foi possível falar com o servidor. Confira se a API está rodando.");
+  }
+}
+
+async function baixar(botao) {
+  const formato = botao.dataset.formato;
+  const textoOriginal = botao.textContent;
+  botao.disabled = true;
+  botao.textContent = "Preparando…";
+  try {
+    const resposta = await fetch(`${ROTA_DOWNLOAD}?formato=${formato}`, { method: "POST", body: corpoDoEnvio() });
+    if (!resposta.ok) throw new Error();
+    const nome = /filename="([^"]+)"/.exec(resposta.headers.get("content-disposition") || "");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(await resposta.blob());
+    link.download = nome ? nome[1] : `planilha_tratada.${formato}`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } catch {
+    alert("Não foi possível baixar o arquivo. Tente de novo.");
+  } finally {
+    botao.disabled = false;
+    botao.textContent = textoOriginal;
+  }
+}
+
+// ---------- resultado ----------
+function formatar(valor, unidade) {
+  if (valor === null || valor === undefined) return "—";
+  if (unidade === "R$") return MOEDA.format(valor);
+  if (unidade === "R$/kg") return `${MOEDA.format(valor)}/kg`;
+  if (unidade === "%") return `${NUMERO.format(valor)}%`;
+  return unidade ? `${NUMERO.format(valor)} ${unidade}` : NUMERO.format(valor);
+}
+
+function mostrarResultado(dados) {
+  $("#res-titulo").textContent = `Resultado de ${dados.arquivo}`;
+  const partes = [`${dados.linhas_antes} linhas → ${dados.linhas_depois} linhas`,
+    `${dados.total_alteracoes} ${dados.total_alteracoes === 1 ? "alteração" : "alterações"}`];
+  if (dados.reaproveitado) partes.push("resultado reaproveitado: este arquivo já tinha sido tratado assim");
+  $("#res-meta").textContent = partes.join(" · ");
+
+  desenharArea(dados.area);
+  desenharKpis(dados.indicadores);
+  desenharSugestoes(dados.sugestoes);
+  desenharAlteracoes(dados);
+  mostrar("tela-resultado");
+}
+
+function desenharArea(area) {
+  const caixa = $("#res-area");
+  caixa.replaceChildren();
+  if (!area) {
+    caixa.append(elemento("h2", null, "Não reconhecemos a área desta planilha"),
+      elemento("p", "suave", "Mostrando os indicadores gerais. Hoje o Doctor Excel reconhece planilhas de logística e de vendas."));
+    return;
+  }
+  const topo = elemento("div", "area-topo");
+  const classe = { "média": "media", baixa: "baixa" }[area.confianca] || "";
+  topo.append(elemento("h2", null, `Planilha de ${area.nome}`),
+    elemento("span", `confianca ${classe}`, `confiança ${area.confianca}`));
+  const evidencias = elemento("div", "evidencias");
+  for (const e of area.evidencias) evidencias.append(elemento("span", "chip", `${mostrarEspacos(e.coluna)} → ${e.papel}`));
+  caixa.append(topo, elemento("p", "suave", "Reconhecida pelas colunas:"), evidencias);
+}
+
+function desenharKpis(indicadores) {
+  const kpis = $("#res-kpis");
+  const detalhes = $("#res-detalhes");
+  kpis.replaceChildren();
+  detalhes.replaceChildren();
+  for (const i of indicadores) {
+    if (i.detalhe.length) detalhes.append(criarDetalhe(i));
+    else kpis.append(criarKpi(i));
+  }
+}
+
+function comoECalculado(i) {
+  const bloco = document.createElement("details");
+  bloco.append(elemento("summary", null, "Como é calculado"),
+    elemento("p", "formula mono", i.formula));
+  if (i.colunas.length) bloco.append(elemento("p", "suave", `Colunas usadas: ${i.colunas.map(mostrarEspacos).join(", ")}`));
+  return bloco;
+}
+
+function criarKpi(i) {
+  const cartao = elemento("article", "kpi");
+  const topo = elemento("div", "kpi-topo");
+  topo.append(elemento("p", "rotulo", i.nome), elemento("span", "chip", i.area));
+  cartao.append(topo, elemento("p", "kpi-valor", formatar(i.valor, i.unidade)),
+    elemento("p", "suave", i.o_que_mede), comoECalculado(i));
+  return cartao;
+}
+
+function criarDetalhe(i) {
+  const cartao = elemento("article", "cartao detalhe");
+  const topo = elemento("div", "kpi-topo");
+  topo.append(elemento("h3", null, i.nome), elemento("span", "chip", i.area));
+  const lista = elemento("ul", "lista-contagem lista-detalhe");
+  const maior = Math.max(...i.detalhe.map((d) => Math.abs(d.valor)), 1);
+  for (const d of i.detalhe) {
+    const item = document.createElement("li");
+    const nome = elemento("span", "nome", d.rotulo);
+    nome.title = d.rotulo;
+    const barra = elemento("span", "barra");
+    const preenchido = document.createElement("span");
+    preenchido.style.width = `${(Math.abs(d.valor) / maior) * 100}%`;
+    barra.append(preenchido);
+    item.append(nome, barra, elemento("span", "numero", formatar(d.valor, i.unidade)));
+    lista.append(item);
+  }
+  cartao.append(topo, elemento("p", "suave", i.o_que_mede), lista, comoECalculado(i));
+  return cartao;
+}
+
+function desenharSugestoes(sugestoes) {
+  $("#bloco-sugestoes").hidden = sugestoes.length === 0;
+  const caixa = $("#res-sugestoes");
+  caixa.replaceChildren();
+  for (const s of sugestoes) {
+    const cartao = elemento("article", "sugestao");
+    const falta = elemento("p", "falta");
+    falta.append(elemento("strong", null, s.faltam.length === 1 ? "Falta a coluna: " : "Faltam as colunas: "),
+      s.faltam.join(", "));
+    cartao.append(elemento("h3", null, s.nome), elemento("p", "suave", s.o_que_mede), falta);
+    caixa.append(cartao);
+  }
+}
+
+function desenharAlteracoes(dados) {
+  const resumo = $("#res-resumo-alteracoes");
+  resumo.replaceChildren();
+  if (dados.total_alteracoes === 0) resumo.append(elemento("li", "suave", "Nenhuma alteração: a planilha já estava em ordem."));
+  for (const m of dados.resumo_alteracoes) {
+    const item = document.createElement("li");
+    item.append(elemento("span", "nome", m.motivo), elemento("span", "numero", String(m.quantidade)));
+    resumo.append(item);
+  }
+  const mostradas = dados.alteracoes.length;
+  $("#res-aviso-alteracoes").textContent = mostradas < dados.total_alteracoes
+    ? `Mostrando as primeiras ${mostradas} de ${dados.total_alteracoes}. A lista completa está na aba "Alterações" do Excel tratado.`
+    : `${mostradas} ${mostradas === 1 ? "alteração" : "alterações"}. Elas também vêm na aba "Alterações" do Excel tratado.`;
+  const corpo = $("#res-alteracoes");
+  corpo.replaceChildren();
+  for (const a of dados.alteracoes) {
+    const linha = document.createElement("tr");
+    linha.append(elemento("td", "mono", a.linha === null ? "cabeçalho" : String(a.linha)),
+      elemento("td", null, a.coluna === null ? "linha inteira" : mostrarEspacos(a.coluna)),
+      elemento("td", "mono", a.antes === null ? "(vazio)" : mostrarEspacos(a.antes)),
+      elemento("td", "mono", a.depois === null ? "(vazio)" : a.depois),
+      elemento("td", null, a.motivo));
+    corpo.append(linha);
+  }
+}
+
 // ---------- componentes ----------
 // Atenção à segurança: nome de arquivo e nome de coluna vêm da planilha do usuário.
 // Por isso o texto entra sempre com textContent, nunca com innerHTML. Assim, uma
@@ -220,7 +419,11 @@ function iniciar() {
 
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-acao='recomecar']")) { input.value = ""; mostrar("tela-envio"); }
+    if (e.target.closest("[data-acao='voltar-diagnostico']")) mostrar("tela-diagnostico");
+    const botaoBaixar = e.target.closest("[data-acao='baixar']");
+    if (botaoBaixar) baixar(botaoBaixar);
   });
+  $("#form-tratamento").addEventListener("submit", (e) => { e.preventDefault(); tratar(); });
 }
 
 iniciar();
