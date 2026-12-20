@@ -29,7 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from doctor_excel.exportacao import exportar_csv, exportar_excel
 from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
-from doctor_excel.persistencia import Processamento, criar_banco, processar
+from doctor_excel.persistencia import Processamento, apagar_antigos, criar_banco, processar
 from doctor_excel.qualidade import diagnosticar
 from doctor_excel.tratamento import Opcoes
 
@@ -38,6 +38,8 @@ TAMANHO_BLOCO = 1024 * 1024  # lê o upload de 1 em 1 MB
 FOLGA_MULTIPART = 64 * 1024  # o envio pelo formulário carrega cabeçalhos além do arquivo
 PASTA_WEB = Path(__file__).parent / "web"
 BANCO_PADRAO = Path("data") / "doctor_excel.sqlite"
+# Por quantos dias uma planilha tratada fica guardada (LGPD: guardar só o necessário).
+RETENCAO_DIAS = int(os.environ.get("DOCTOR_EXCEL_RETENCAO_DIAS", "7"))
 LIMITE_DE_ALTERACOES_NA_TELA = 500  # a lista completa vai na aba "Alterações" do Excel
 
 app = FastAPI(
@@ -167,7 +169,18 @@ def opcoes_do_formulario(
                   remover_linhas_duplicadas, limpar_outliers)
 
 
-Conexao = Annotated[sqlite3.Connection, Depends(obter_conexao)]
+def banco_em_dia(
+    conexao: Annotated[sqlite3.Connection, Depends(obter_conexao)],
+) -> sqlite3.Connection:
+    """A conexão, depois de apagar o que passou do prazo de retenção.
+
+    Fica separada de obter_conexao de propósito: os testes trocam a conexão por um
+    banco temporário, e a retenção continua rodando por cima dele."""
+    apagar_antigos(conexao, RETENCAO_DIAS)
+    return conexao
+
+
+Conexao = Annotated[sqlite3.Connection, Depends(banco_em_dia)]
 OpcoesDoFormulario = Annotated[Opcoes, Depends(opcoes_do_formulario)]
 
 
@@ -358,6 +371,12 @@ async def ler_com_limite(arquivo: UploadFile) -> bytes:
 
 
 # ---------- rotas ----------
+
+@app.get("/privacidade")
+def privacidade() -> dict[str, int]:
+    """O site usa este número no aviso, para o texto nunca contradizer a configuração."""
+    return {"retencao_dias": RETENCAO_DIAS}
+
 
 @app.get("/saude")
 def saude() -> dict[str, str]:

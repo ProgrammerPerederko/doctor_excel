@@ -143,6 +143,7 @@ for sugestao in relatorio.sugestoes:
 |---|---|---|
 | `DOCTOR_EXCEL_BANCO` | `data/doctor_excel.sqlite` | onde fica o banco SQLite |
 | `DOCTOR_EXCEL_ENVIOS_POR_MINUTO` | `20` | quantos envios cada IP pode fazer por minuto |
+| `DOCTOR_EXCEL_RETENCAO_DIAS` | `7` | depois de quantos dias as planilhas tratadas são apagadas |
 
 **Atrás de um proxy** (como na maioria das plataformas de nuvem), rode o uvicorn com `--proxy-headers --forwarded-allow-ips=<IP do proxy>`. Assim ele usa o IP verdadeiro de quem visita no limite de envios. O cabeçalho `X-Forwarded-For` não é lido direto, porque qualquer um pode falsificá-lo.
 
@@ -177,7 +178,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 
 ## Segurança
 - O **diagnóstico** (`/diagnostico`) lê o arquivo em memória e descarta: nada fica salvo.
-- O **tratamento** (`/tratamento`) guarda o arquivo, a versão tratada e as alterações no SQLite (`data/`, ou o caminho em `DOCTOR_EXCEL_BANCO`), para não reprocessar o mesmo arquivo. O prazo para apagar esses dados está na issue #68, a resolver antes do deploy público.
+- O **tratamento** (`/tratamento`) guarda o arquivo, a versão tratada e as alterações no SQLite, para não reprocessar o mesmo arquivo. **Tudo é apagado depois de 7 dias** (`DOCTOR_EXCEL_RETENCAO_DIAS`), e o site avisa isso antes do envio.
 - Cabeçalhos de segurança em toda resposta: `Content-Security-Policy` só com o próprio site (sem `unsafe-inline`), proteção contra clickjacking, `nosniff`, `no-referrer` e HSTS em https.
 - O site não carrega nada de fora: as fontes (IBM Plex, licença OFL) são servidas pelo próprio site, e o IP de quem visita não vai para o Google.
 - Cada IP pode fazer até 20 envios por minuto; acima disso, a resposta é 429 com `Retry-After`.
@@ -187,7 +188,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - Nomes de coluna e de arquivo aparecem no site sempre como texto, nunca como HTML (evita XSS).
 - A planilha exportada não executa fórmulas vindas dos dados (injeção de fórmula).
 
-Não envie planilhas com dados pessoais ou sigilosos para versões públicas do site.
+Não envie planilhas com dados pessoais ou sigilosos para versões públicas do site (o próprio site avisa isso).
 
 ## Licença
 [MIT](LICENSE)

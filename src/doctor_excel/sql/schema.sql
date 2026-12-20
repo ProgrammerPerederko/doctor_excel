@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS arquivos (
     colunas         TEXT    NOT NULL    -- lista JSON com os nomes, na ordem
 );
 
+-- A retenção apaga os arquivos mais antigos que o prazo: o índice deixa essa busca rápida.
+CREATE INDEX IF NOT EXISTS idx_arquivos_ingerido_em ON arquivos (ingerido_em);
+
 -- Camada bronze: o dado exatamente como veio, uma linha por linha da planilha.
 CREATE TABLE IF NOT EXISTS linhas_bronze (
     arquivo_id   INTEGER NOT NULL REFERENCES arquivos (id) ON DELETE CASCADE,
