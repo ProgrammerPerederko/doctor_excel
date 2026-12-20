@@ -3,6 +3,7 @@
 Não guardamos .xlsx de teste no repositório: o arquivo binário não mostra
 diferença legível no Git, e aqui fica claro exatamente o que tem dentro.
 """
+import pandas as pd
 import pytest
 from openpyxl import Workbook
 
@@ -29,3 +30,17 @@ def csv_ponto_e_virgula(tmp_path):
     caminho = tmp_path / "clientes.csv"
     caminho.write_bytes("nome;cidade\nAna;São Paulo\nBruno;Santos\n".encode("latin-1"))
     return caminho
+
+
+@pytest.fixture
+def bronze():
+    """Fábrica de DataFrames no formato que a ingestão entrega.
+
+    Em vez de devolver um DataFrame pronto, a fixture devolve uma FUNÇÃO.
+    Assim cada teste monta exatamente os dados de que precisa.
+    """
+    def _criar(colunas, linhas, primeira_linha=2):
+        dados = pd.DataFrame(linhas, columns=colunas, dtype=object)
+        dados["_linha_origem"] = range(primeira_linha, primeira_linha + len(dados))
+        return dados
+    return _criar
