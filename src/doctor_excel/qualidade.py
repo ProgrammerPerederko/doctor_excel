@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections import Counter
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -80,6 +79,23 @@ def _normalizar(nome: str) -> str:
 
 def _so_dados(dados: pd.DataFrame) -> pd.DataFrame:
     return dados.drop(columns=COLUNA_LINHA_ORIGEM)
+
+
+def _mostrar_espacos(texto: str) -> str:
+    """Troca os espaços das pontas por '·', senão eles somem na tela."""
+    inicio = len(texto) - len(texto.lstrip())
+    fim = len(texto) - len(texto.rstrip())
+    return "·" * inicio + texto.strip() + "·" * fim
+
+
+def _letra_da_coluna(posicao: int) -> str:
+    """0 -> A, 25 -> Z, 26 -> AA: o mesmo nome que o Excel mostra no topo da coluna."""
+    letras = ""
+    posicao += 1
+    while posicao:
+        posicao, resto = divmod(posicao - 1, 26)
+        letras = chr(ord("A") + resto) + letras
+    return letras
 
 
 # Uma coluna é "numérica" quando pelo menos 80% dos valores preenchidos são números
@@ -174,14 +190,29 @@ class ColunasSemNome(Verificacao):
 
 
 class NomesRepetidos(Verificacao):
-    """'Valor' e 'valor ' são o mesmo nome para uma pessoa, mas não para o computador."""
+    """'Valor' e 'valor ' são o mesmo nome para uma pessoa, mas não para o computador.
+
+    A mensagem cita a outra coluna e a letra dela, com os espaços visíveis,
+    porque a diferença entre 'Valor (R$)' e 'Valor (R$) ' não aparece na tela.
+    """
 
     def verificar(self, dados):
-        colunas = _colunas_de_dados(dados)
-        contagem = Counter(_normalizar(nome) for nome, _ in colunas)
-        return [Problema("nome_repetido", "Outra coluna tem o mesmo nome",
-                         Dimensao.CONSISTENCIA, Gravidade.ALTA, coluna=nome)
-                for nome, _ in colunas if contagem[_normalizar(nome)] > 1]
+        posicoes: dict[str, list[tuple[int, str]]] = {}
+        for posicao, nome in enumerate(dados.columns):
+            if nome != COLUNA_LINHA_ORIGEM:
+                posicoes.setdefault(_normalizar(nome), []).append((posicao, nome))
+        problemas = []
+        for grupo in posicoes.values():
+            if len(grupo) < 2:
+                continue
+            for posicao, nome in grupo:
+                outras = ", ".join(
+                    f"'{_mostrar_espacos(outro)}' (coluna {_letra_da_coluna(p)})"
+                    for p, outro in grupo if p != posicao)
+                problemas.append(Problema(
+                    "nome_repetido", f"Mesmo nome da coluna {outras}",
+                    Dimensao.CONSISTENCIA, Gravidade.ALTA, coluna=nome))
+        return problemas
 
 
 class ColunasDuplicadas(Verificacao):
@@ -204,17 +235,40 @@ class ColunasDuplicadas(Verificacao):
 
 
 class LinhasDuplicadas(Verificacao):
-    """Linha repetida soma duas vezes no total: por isso é gravidade alta."""
+    """Linha repetida soma duas vezes no total: por isso é gravidade alta.
+
+    Gera um problema por linha original ("2 cópias da linha 7"), para o
+    usuário saber qual manter e quais apagar.
+    """
 
     def verificar(self, dados):
         so_dados = _so_dados(dados)
         preenchidas = so_dados.notna().any(axis=1)  # linha vazia não conta como duplicada
-        mascara = so_dados.duplicated(keep="first") & preenchidas
-        if not mascara.any():
+        envolvidas = so_dados.duplicated(keep=False) & preenchidas
+        if not envolvidas.any():
             return []
-        return [Problema("linha_duplicada", f"{mascara.sum()} linha(s) repetida(s)",
-                         Dimensao.UNICIDADE, Gravidade.ALTA,
-                         linhas=_linhas_origem(dados, mascara))]
+        # Só as linhas envolvidas entram aqui, então comparar o texto de cada célula
+        # é seguro: o duplicated() já garantiu que os valores são iguais de verdade.
+        copias_por_original: dict[int, list[int]] = {}
+        original_da_chave: dict[tuple, int] = {}
+        linhas_envolvidas = so_dados[envolvidas]
+        chaves = linhas_envolvidas.astype(str).itertuples(index=False)
+        for indice, chave in zip(linhas_envolvidas.index, chaves, strict=True):
+            linha = int(dados.at[indice, COLUNA_LINHA_ORIGEM])
+            if chave in original_da_chave:
+                copias_por_original[original_da_chave[chave]].append(linha)
+            else:
+                original_da_chave[chave] = linha
+                copias_por_original[linha] = []
+        return [Problema("linha_duplicada", self._descrever(original, copias),
+                         Dimensao.UNICIDADE, Gravidade.ALTA, linhas=tuple(copias))
+                for original, copias in copias_por_original.items()]
+
+    @staticmethod
+    def _descrever(original: int, copias: list[int]) -> str:
+        if len(copias) == 1:
+            return f"Cópia da linha {original}"
+        return f"{len(copias)} cópias da linha {original}"
 
 
 class NumerosComoTexto(Verificacao):
@@ -316,18 +370,10 @@ class EspacosSobrando(Verificacao):
                 problemas.append(Problema(
                     "espaco_sobrando",
                     f"{mascara.sum()} texto(s) com espaço no começo ou no fim "
-                    f"(ex.: {_exemplos(serie[mascara].map(self._mostrar_espacos))})",
+                    f"(ex.: {_exemplos(serie[mascara].map(_mostrar_espacos))})",
                     Dimensao.CONSISTENCIA, Gravidade.MEDIA, coluna=nome,
                     linhas=_linhas_origem(dados, mascara)))
         return problemas
-
-    @staticmethod
-    def _mostrar_espacos(texto: str) -> str:
-        """Troca os espaços das pontas por '·', senão eles somem na tela."""
-        miolo = texto.strip()
-        inicio = len(texto) - len(texto.lstrip())
-        fim = len(texto) - len(texto.rstrip())
-        return "·" * inicio + miolo + "·" * fim
 
     @staticmethod
     def _tem_espaco_sobrando(valor: object) -> bool:
