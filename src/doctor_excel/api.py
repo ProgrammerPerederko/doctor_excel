@@ -45,10 +45,17 @@ from doctor_excel.contas import (
     usuario_da_sessao,
 )
 from doctor_excel.exportacao import exportar_csv, exportar_excel
+from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, registrar
 from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
-from doctor_excel.persistencia import Processamento, apagar_antigos, criar_banco, processar
-from doctor_excel.qualidade import diagnosticar
+from doctor_excel.persistencia import (
+    Processamento,
+    apagar_antigos,
+    carregar_problemas,
+    criar_banco,
+    processar,
+)
+from doctor_excel.qualidade import Gravidade, Problema, diagnosticar
 from doctor_excel.tratamento import Opcoes
 
 TAMANHO_MAXIMO_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -574,6 +581,50 @@ def sair(request: Request, conexao: Conexao) -> Response:
     return resposta
 
 
+# ---------- histórico ----------
+
+class ItemDoHistoricoSaida(BaseModel):
+    id: int
+    criado_em: str
+    tipo: str
+    arquivo: str
+    linhas: int
+    problemas: dict[str, int]
+    area: str | None
+    indicadores: list[dict]
+    linhas_depois: int | None
+    total_alteracoes: int | None
+
+
+def _dono_do_historico(request: Request, conexao: sqlite3.Connection) -> Usuario:
+    usuario = _usuario_logado(request, conexao)
+    if not usuario.confirmado:
+        raise HTTPException(status_code=403,
+                            detail="Confirme seu e-mail para começar a guardar o histórico.")
+    return usuario
+
+
+@app.get("/historico", response_model=list[ItemDoHistoricoSaida])
+def ver_historico(request: Request, conexao: Conexao) -> list[ItemDoHistoricoSaida]:
+    usuario = _dono_do_historico(request, conexao)
+    return [ItemDoHistoricoSaida(**asdict(item)) for item in listar(conexao, usuario.id)]
+
+
+@app.delete("/historico/{item_id}", status_code=204)
+def apagar_do_historico(item_id: int, request: Request, conexao: Conexao) -> Response:
+    usuario = _dono_do_historico(request, conexao)
+    if not apagar_item(conexao, usuario.id, item_id):
+        # 404 também para o item de outra pessoa: nem confirma que o id existe.
+        raise HTTPException(status_code=404, detail="Item não encontrado no seu histórico.")
+    return Response(status_code=204)
+
+
+@app.delete("/historico", status_code=204)
+def apagar_historico(request: Request, conexao: Conexao) -> Response:
+    apagar_tudo(conexao, _dono_do_historico(request, conexao).id)
+    return Response(status_code=204)
+
+
 @app.get("/privacidade")
 def privacidade() -> dict[str, int]:
     """O site usa este número no aviso, para o texto nunca contradizer a configuração."""
@@ -587,14 +638,17 @@ def saude() -> dict[str, str]:
 
 
 @app.post("/diagnostico", response_model=DiagnosticoSaida)
-async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
+async def diagnostico(arquivo: UploadFile, request: Request,
+                      conexao: Conexao) -> DiagnosticoSaida:
     conteudo = await ler_com_limite(arquivo)
     # O pandas é lento e não é async: rodar aqui dentro seguraria o loop de eventos
     # e o site inteiro esperaria. Numa thread, as outras requisições seguem atendidas.
-    return await run_in_threadpool(_diagnosticar, conteudo, arquivo.filename or "")
+    return await run_in_threadpool(_diagnosticar, conexao, _quem_guarda_historico(request, conexao),
+                                   conteudo, arquivo.filename or "")
 
 
-def _diagnosticar(conteudo: bytes, nome: str) -> DiagnosticoSaida:
+def _diagnosticar(conexao: sqlite3.Connection, usuario: Usuario | None, conteudo: bytes,
+                  nome: str) -> DiagnosticoSaida:
     try:
         bruta = ler_planilha(conteudo, nome)
     except ErroDeIngestao as erro:
@@ -602,14 +656,30 @@ def _diagnosticar(conteudo: bytes, nome: str) -> DiagnosticoSaida:
         # Qualquer outro erro é bug nosso e deve aparecer como 500.
         raise HTTPException(status_code=422, detail=str(erro)) from erro
 
+    problemas = diagnosticar(bruta.dados)
+    if usuario:
+        registrar(conexao, usuario.id, Resumo(
+            tipo="diagnostico", arquivo=nome, linhas=len(bruta.dados),
+            problemas=_contar_por_gravidade(problemas)))
     return DiagnosticoSaida(
         arquivo=bruta.arquivo,
         hash_sha256=bruta.hash_sha256,
         linha_cabecalho=bruta.linha_cabecalho,
         total_linhas=len(bruta.dados),
         colunas=[c for c in bruta.dados.columns if c != COLUNA_LINHA_ORIGEM],
-        problemas=[ProblemaSaida(**asdict(p)) for p in diagnosticar(bruta.dados)],
+        problemas=[ProblemaSaida(**asdict(p)) for p in problemas],
     )
+
+
+def _contar_por_gravidade(problemas: list[Problema]) -> dict[str, int]:
+    contagem = Counter(p.gravidade for p in problemas)
+    return {g.value: contagem.get(g, 0) for g in Gravidade}
+
+
+def _quem_guarda_historico(request: Request, conexao: sqlite3.Connection) -> Usuario | None:
+    """A conta logada, se ela confirmou o e-mail. Senão, nada vai para o histórico."""
+    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
+    return usuario if usuario and usuario.confirmado else None
 
 
 def _processar(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
@@ -633,7 +703,7 @@ def _para_tela(valor: object) -> str | None:
 
 
 @app.post("/tratamento", response_model=TratamentoSaida)
-async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
+async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario, request: Request,
                      conexao: Conexao) -> TratamentoSaida:
     """Trata a planilha e devolve a área, os KPIs, as sugestões e o que mudou.
 
@@ -642,11 +712,12 @@ async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
     conteudo = await ler_com_limite(arquivo)
     nome = arquivo.filename or ""
     # Leitura, tratamento, banco e KPIs rodam numa thread (ver /diagnostico).
-    return await run_in_threadpool(_montar_tratamento, conexao, conteudo, nome, opcoes)
+    return await run_in_threadpool(_montar_tratamento, conexao, conteudo, nome, opcoes,
+                                   _quem_guarda_historico(request, conexao))
 
 
 def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
-                       opcoes: Opcoes) -> TratamentoSaida:
+                       opcoes: Opcoes, usuario: Usuario | None = None) -> TratamentoSaida:
     feito = _processar(conexao, conteudo, nome, opcoes)
     relatorio = gerar_relatorio(feito.tratamento)
     (linhas_antes,) = conexao.execute(
@@ -654,6 +725,14 @@ def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
     ).fetchone()
     alteracoes = feito.tratamento.alteracoes
     area = relatorio.area
+    if usuario:
+        registrar(conexao, usuario.id, Resumo(
+            tipo="tratamento", arquivo=nome, linhas=linhas_antes,
+            problemas=_contar_por_gravidade(carregar_problemas(conexao, feito.arquivo_id)),
+            area=area.area.value if area else None,
+            indicadores=[{"nome": i.nome, "valor": i.valor, "unidade": i.unidade}
+                         for i in relatorio.indicadores],
+            linhas_depois=len(feito.tratamento.dados), total_alteracoes=len(alteracoes)))
     return TratamentoSaida(
         arquivo=nome,
         linhas_antes=linhas_antes,

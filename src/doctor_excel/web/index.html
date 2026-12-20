@@ -16,8 +16,8 @@
       <span>Doctor <strong>Excel</strong></span>
     </a>
     <nav aria-label="Principal">
-      <a href="/" aria-current="page">Diagnosticar</a>
-      <span class="em-breve" title="Em breve">Histórico</span>
+      <a href="/" data-acao="ir-diagnosticar" aria-current="page">Diagnosticar</a>
+      <a href="/#historico" data-acao="ir-historico">Histórico</a>
     </nav>
     <div class="conta">
       <span id="conta-logada" class="conta-logada" hidden>
@@ -82,6 +82,23 @@
       </div>
     </section>
 
+    <!-- Histórico -->
+    <section id="tela-historico" class="tela" hidden aria-labelledby="titulo-historico">
+      <div class="historico-topo">
+        <div>
+          <h1 id="titulo-historico">Histórico</h1>
+          <p class="suave">Só um resumo de cada planilha: nome, data, problemas, área e indicadores.
+            O conteúdo da planilha não fica guardado.</p>
+        </div>
+        <button type="button" class="botao botao-secundario" data-acao="apagar-historico" hidden>Apagar todo o histórico</button>
+      </div>
+      <div id="historico-estado" class="cartao cartao-central" hidden>
+        <p id="historico-mensagem"></p>
+        <button type="button" class="botao botao-primario" id="historico-acao" hidden></button>
+      </div>
+      <ul id="historico-lista" class="historico-lista"></ul>
+    </section>
+
     <!-- 1. Envio -->
     <section id="tela-envio" class="tela" hidden>
       <div class="hero">
@@ -100,8 +117,9 @@
         <span class="zona-detalhe">.xlsx ou .csv · até 10 MB</span>
         <span class="botao botao-secundario">Escolher arquivo</span>
       </label>
-      <p class="aviso suave" id="aviso-retencao">O diagnóstico não guarda nada. Ao tratar a planilha, ela fica guardada
+      <p class="aviso suave" id="aviso-retencao">O diagnóstico não guarda a planilha. Ao tratar, ela fica guardada
         por <strong id="dias-retencao">7</strong> dias, para não ser processada de novo, e depois é apagada.
+        Com conta, o histórico guarda só um resumo (nome do arquivo, data, problemas e indicadores).
         Não envie planilhas com dados pessoais ou sigilosos.</p>
     </section>
 

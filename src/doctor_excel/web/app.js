@@ -72,6 +72,7 @@ function telaAtual() {
 
 function exibir(idTela) {
   for (const tela of document.querySelectorAll(".tela")) tela.hidden = tela.id !== idTela;
+  marcarNavegacao(idTela);
   $("[data-acao='voltar']").hidden = historicoDeTelas.length === 0 || TELAS_DE_PASSAGEM.has(idTela);
   window.scrollTo({ top: 0 });
 }
@@ -599,6 +600,7 @@ async function verificarSessao() {
     exibir(escolheuSemConta() ? "tela-envio" : "tela-entrada");
     definirConta(null);
   }
+  if (window.location.hash === "#historico") abrirHistorico();
   if (voltaDoLink === "ok") {
     avisar("E-mail confirmado! A partir de agora, suas planilhas entram no histórico.", { sucesso: true });
   } else if (voltaDoLink === "invalida") {
@@ -690,6 +692,136 @@ function alternarSenhaVisivel(botao) {
   botao.setAttribute("aria-pressed", String(!mostrando));
 }
 
+// ---------- histórico ----------
+const DATA_E_HORA = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+
+function marcarNavegacao(idTela) {
+  const ativo = idTela === "tela-historico" ? "ir-historico" : "ir-diagnosticar";
+  for (const link of document.querySelectorAll(".topo nav a")) {
+    if (link.dataset.acao === ativo) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+function estadoDoHistorico(mensagem, acao) {
+  $("#historico-lista").replaceChildren();
+  $("[data-acao='apagar-historico']").hidden = true;
+  $("#historico-estado").hidden = false;
+  $("#historico-mensagem").textContent = mensagem;
+  const botao = $("#historico-acao");
+  botao.hidden = !acao;
+  if (acao) {
+    botao.textContent = acao.texto;
+    botao.dataset.acao = acao.acao;
+  }
+}
+
+async function abrirHistorico() {
+  mostrar("tela-historico");
+  if (!contaAtual) {
+    return estadoDoHistorico("Entre na sua conta para guardar e ver o histórico das suas planilhas.",
+      { texto: "Entrar", acao: "ir-entrar" });
+  }
+  if (!contaAtual.confirmado) {
+    return estadoDoHistorico(`Confirme seu e-mail para começar o histórico. O link foi para ${contaAtual.email}.`,
+      { texto: "Reenviar link", acao: "reenviar" });
+  }
+  try {
+    desenharHistorico(await pedirJson("GET", "/historico"));
+  } catch (erro) {
+    estadoDoHistorico(mensagemDeErro(erro));
+  }
+}
+
+function desenharHistorico(itens) {
+  if (itens.length === 0) {
+    return estadoDoHistorico("Nenhuma planilha ainda. As próximas que você enviar aparecem aqui.",
+      { texto: "Enviar uma planilha", acao: "recomecar" });
+  }
+  $("#historico-estado").hidden = true;
+  $("[data-acao='apagar-historico']").hidden = false;
+  $("#historico-lista").replaceChildren(...itens.map(criarItemDoHistorico));
+}
+
+function criarItemDoHistorico(item) {
+  // Tudo com textContent (dentro de elemento()): o nome do arquivo vem de quem enviou.
+  const li = elemento("li", "cartao item-historico");
+  const topo = elemento("div", "item-topo");
+  const titulo = elemento("div", "item-titulo");
+  titulo.append(elemento("span", "mono item-arquivo", item.arquivo || "(sem nome)"),
+    elemento("span", `tipo tipo-${item.tipo}`, item.tipo === "tratamento" ? "Tratamento" : "Diagnóstico"));
+  const apagar = elemento("button", "link-botao apagar-item", "Apagar");
+  apagar.type = "button";
+  apagar.dataset.acao = "apagar-item";
+  apagar.dataset.id = String(item.id);
+  apagar.setAttribute("aria-label", `Apagar ${item.arquivo} do histórico`);
+  topo.append(titulo, apagar);
+
+  const fatos = elemento("p", "suave");
+  const linhas = item.linhas_depois == null
+    ? `${NUMERO.format(item.linhas)} linhas`
+    : `${NUMERO.format(item.linhas)} → ${NUMERO.format(item.linhas_depois)} linhas`;
+  const partes = [DATA_E_HORA.format(new Date(item.criado_em)), linhas];
+  if (item.area) partes.push(`planilha de ${item.area}`);
+  if (item.total_alteracoes != null) partes.push(`${NUMERO.format(item.total_alteracoes)} alterações`);
+  fatos.textContent = partes.join(" · ");
+
+  const problemas = elemento("div", "item-problemas");
+  const total = Object.values(item.problemas).reduce((a, b) => a + b, 0);
+  if (total === 0) problemas.append(elemento("span", "chip", "nenhum problema"));
+  for (const g of GRAVIDADES) {
+    const n = item.problemas[g.chave] || 0;
+    if (n) problemas.append(elemento("span", `contagem contagem-${g.chave}`, `${n} ${g.rotulo.toLowerCase()}`));
+  }
+
+  li.append(topo, fatos, problemas);
+  // Indicadores que só têm detalhamento (por mês, por cliente) não têm um valor único.
+  const comValor = item.indicadores.filter((i) => i.valor !== null && i.valor !== undefined);
+  if (comValor.length) {
+    const kpis = elemento("dl", "item-kpis");
+    for (const i of comValor.slice(0, 4)) {
+      const par = elemento("div");
+      par.append(elemento("dt", null, i.nome), elemento("dd", null, formatar(i.valor, i.unidade)));
+      kpis.append(par);
+    }
+    li.append(kpis);
+  }
+  return li;
+}
+
+async function apagarDoHistorico(botao) {
+  // Dois cliques: o primeiro troca o texto para "Confirmar", o segundo apaga.
+  if (botao.dataset.confirmando !== "1") {
+    botao.dataset.confirmando = "1";
+    botao.textContent = "Confirmar";
+    setTimeout(() => { botao.dataset.confirmando = ""; botao.textContent = "Apagar"; }, 4000);
+    return;
+  }
+  try {
+    await pedirJson("DELETE", `/historico/${encodeURIComponent(botao.dataset.id)}`);
+    desenharHistorico(await pedirJson("GET", "/historico"));
+  } catch (erro) {
+    avisar(mensagemDeErro(erro));
+  }
+}
+
+async function apagarHistorico(botao) {
+  if (botao.dataset.confirmando !== "1") {
+    botao.dataset.confirmando = "1";
+    botao.textContent = "Clique de novo para apagar tudo";
+    setTimeout(() => { botao.dataset.confirmando = ""; botao.textContent = "Apagar todo o histórico"; }, 4000);
+    return;
+  }
+  botao.dataset.confirmando = "";
+  botao.textContent = "Apagar todo o histórico";
+  try {
+    await pedirJson("DELETE", "/historico");
+    desenharHistorico([]);
+  } catch (erro) {
+    avisar(mensagemDeErro(erro));
+  }
+}
+
 // ---------- privacidade ----------
 // O prazo vem da API, para o aviso nunca contradizer a configuração do servidor.
 async function mostrarPrazoDeRetencao() {
@@ -730,6 +862,14 @@ function iniciar() {
     const botaoReenviar = e.target.closest("[data-acao='reenviar']");
     if (botaoReenviar) reenviarConfirmacao(botaoReenviar);
     if (e.target.closest("[data-acao='fechar-aviso']")) fecharAviso();
+    const linkHistorico = e.target.closest("[data-acao='ir-historico']");
+    if (linkHistorico) { e.preventDefault(); abrirHistorico(); }
+    const linkDiagnosticar = e.target.closest("[data-acao='ir-diagnosticar']");
+    if (linkDiagnosticar) { e.preventDefault(); historicoDeTelas.length = 0; mostrar("tela-envio"); }
+    const botaoApagarItem = e.target.closest("[data-acao='apagar-item']");
+    if (botaoApagarItem) apagarDoHistorico(botaoApagarItem);
+    const botaoApagarTudo = e.target.closest("[data-acao='apagar-historico']");
+    if (botaoApagarTudo) apagarHistorico(botaoApagarTudo);
     const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
     if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
