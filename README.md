@@ -1,25 +1,99 @@
 # Doctor Excel
 
+[![CI](https://github.com/ProgrammerPerederko/doctor_excel/actions/workflows/ci.yml/badge.svg)](https://github.com/ProgrammerPerederko/doctor_excel/actions/workflows/ci.yml)
+
+Recebe uma planilha bagunçada, aponta cada problema e a linha onde ele está, e devolve a planilha tratada com o registro de tudo o que mudou.
+
 ## O problema
 Planilhas com problemas deixam qualquer análise de dados lenta: cabeçalho fora do lugar, linhas duplicadas, números salvos como texto e datas em formatos diferentes. Hoje esse tratamento é feito à mão, e um erro que passa despercebido distorce os indicadores.
 
-O Doctor Excel recebe a planilha, aponta cada problema e onde ele está, faz o tratamento e entrega os principais KPIs.
+## O que ele já faz
+
+### 1. Lê a planilha sem perder nada (bronze)
+- Aceita `.xlsx` e `.csv` (ponto e vírgula ou vírgula, UTF-8 ou latin-1).
+- Acha o cabeçalho mesmo abaixo de títulos e linhas em branco, como nos relatórios de ERP.
+- Guarda a linha original de cada registro, para apontar "linha 21 do Excel".
+- Recupera os erros do Excel (`#REF!`, `#DIV/0!`) que o pandas apagaria na leitura.
+
+### 2. Diagnostica 15 tipos de problema
+| Problema | Dimensão | Gravidade |
+|---|---|---|
+| Linha duplicada (diz de qual linha é cópia) | unicidade | alta |
+| Linha de TOTAL misturada aos dados | unicidade | alta |
+| Número salvo como texto (`R$ 1.234,56`) | validade | alta |
+| Erro do Excel (`#REF!`, `#N/D`) | validade | alta |
+| Nome de coluna repetido (diz qual é a outra coluna) | consistência | alta |
+| Vazio disfarçado (`N/A`, `-`, `null`) | completude | média |
+| Texto numa coluna de números (`dez`) | validade | média |
+| Valor que não é data numa coluna de datas (`ontem`) | validade | média |
+| Data em formato diferente do resto da coluna | consistência | média |
+| Espaço sobrando no começo ou no fim (`Ana·`) | consistência | média |
+| Coluna sem nome | validade | média |
+| Coluna com o mesmo conteúdo de outra | unicidade | média |
+| Outlier pela regra do IQR | acurácia | baixa |
+| Linha vazia | completude | baixa |
+| Coluna vazia | completude | baixa |
+
+### 3. Trata a planilha (silver)
+Cada correção pode ser ligada ou desligada:
+- remove linhas vazias, linhas de total e linhas duplicadas;
+- tira espaços sobrando e deixa os nomes de coluna únicos;
+- transforma vazios disfarçados e erros do Excel em vazio;
+- converte números e datas no padrão brasileiro para o tipo certo;
+- limpa outliers, **só se a pessoa pedir** (pode ser uma venda real).
+
+Toda alteração fica registrada com a linha original, a coluna, o valor antigo, o novo e o motivo. O dado original (bronze) nunca é alterado.
+
+### 4. Exporta com segurança
+Gera um `.xlsx` com as abas **Dados tratados** e **Alterações**, ou um CSV no padrão do Excel brasileiro. Textos que começam com `=`, `+`, `-` ou `@` nunca são executados como fórmula ao abrir o arquivo.
+
+### 5. Site para enviar a planilha
+Tela de envio (arrastar e soltar), diagnóstico agrupado por gravidade e estados de carregando e de erro.
+
+## Como funciona
+O projeto segue a **arquitetura medalhão**, comum em engenharia de dados:
+
+```
+planilha ──► bronze ──────────► qualidade ──► silver ──────────► gold
+             (como veio)        (diagnóstico)  (tratada + registro)  (KPIs, em breve)
+```
+
+| Módulo | Papel |
+|---|---|
+| `ingestao.py` | leitura e camada bronze |
+| `tipos.py` | números e datas em texto no padrão brasileiro |
+| `qualidade.py` | as verificações do diagnóstico |
+| `tratamento.py` | camada silver e registro de alterações |
+| `exportacao.py` | Excel e CSV tratados, sem injeção de fórmula |
+| `api.py` + `web/` | API (FastAPI) e site |
 
 ## Como rodar
-1. `python -m venv .venv` e ative o ambiente
-2. `pip install -e ".[dev]"`
-3. `pytest`
+```bash
+python -m venv .venv            # depois ative o ambiente
+pip install -e ".[dev]"
+pytest                          # roda os testes
+uvicorn doctor_excel.api:app --reload   # site em http://127.0.0.1:8000
+```
 
-## Roadmap
-- [x] Fase 0 — Fundação
-- [x] Fase 1 — Ingestão (bronze)
-- [x] Fase 2 — Qualidade estrutural
-- [x] Fase 2b — Qualidade de conteúdo
-- [x] Fase 3 — Tratamento (silver)
-- [ ] Fase 4 — Persistência em SQLite
-- [ ] Fase 5 — Análises e KPIs (gold)
-- [ ] Fase 6 — API + site *(em andamento: API e telas de envio e diagnóstico prontas; falta a tela de resultado)*
-- [ ] Fase 7 — Deploy na nuvem
+Para testar com uma planilha cheia de defeitos colocados de propósito:
+```bash
+python exemplos/gerar_vendas_zuadas.py   # gera exemplos/vendas_zuadas.xlsx
+```
+
+Usando direto no Python:
+```python
+from doctor_excel.ingestao import ler_arquivo
+from doctor_excel.qualidade import diagnosticar
+from doctor_excel.tratamento import Opcoes, tratar
+from doctor_excel.exportacao import exportar_excel
+
+planilha = ler_arquivo("exemplos/vendas_zuadas.xlsx")
+for problema in diagnosticar(planilha.dados):
+    print(problema.gravidade, problema.descricao, problema.linhas)
+
+resultado = tratar(planilha.dados, Opcoes(limpar_outliers=False))
+open("vendas_tratadas.xlsx", "wb").write(exportar_excel(resultado))
+```
 
 ## Como o diagnóstico classifica os problemas
 Cada problema tem uma **dimensão** (completude, unicidade, validade, consistência ou acurácia) e uma **gravidade**:
@@ -32,11 +106,30 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 
 **Por que outlier é gravidade baixa:** um valor muito fora do padrão pode ser erro de digitação (o "dedo escorregou" e saiu 999999), mas também pode ser real, como uma venda grande para um cliente novo. O Doctor Excel usa a regra do IQR com multiplicador 3 (fora de `Q1 − 3·IQR` a `Q3 + 3·IQR`), mais rígida que o 1,5 dos livros, para apontar só o que está muito longe. Mesmo assim, só quem conhece o negócio sabe se o valor está certo, então ele avisa, mas não trata como erro.
 
+## Roadmap
+- [x] Fase 0 — Fundação
+- [x] Fase 1 — Ingestão (bronze)
+- [x] Fase 2 — Qualidade estrutural
+- [x] Fase 2b — Qualidade de conteúdo
+- [x] Fase 3 — Tratamento (silver)
+- [ ] Fase 4 — Persistência em SQLite
+- [ ] Fase 5 — Análises e KPIs (gold)
+- [ ] Fase 6 — API + site *(em andamento: falta a tela de resultado, com o download da planilha tratada)*
+- [ ] Fase 7 — Deploy na nuvem
+
+## Como o projeto é desenvolvido
+- **Testes antes do código:** cada funcionalidade começa por um teste que falha. São mais de 140 testes, incluindo um de ponta a ponta com a planilha de exemplo.
+- **Uma issue por PR**, com a CI (ruff + pytest) obrigatoriamente verde antes do merge na `main`.
+- **Segurança automatizada:** CodeQL, Dependabot, secret scanning e push protection.
+- **Decisões explicadas no código:** o projeto também serve para aprender, então os comentários dizem o porquê, e não só o quê.
+- **Skill para o Claude Code** em `.claude/skills/analise-dados-avancada`, com o fluxo de análise de dados usado no projeto.
+
 ## Segurança
 - O arquivo enviado é lido em memória e descartado: nada fica salvo no servidor.
 - Uploads acima de 10 MB são recusados antes de serem lidos por inteiro.
 - Planilhas que ficam grandes demais ao descompactar (bomba zip) são recusadas.
 - Nomes de coluna e de arquivo aparecem no site sempre como texto, nunca como HTML (evita XSS).
+- A planilha exportada não executa fórmulas vindas dos dados (injeção de fórmula).
 
 Não envie planilhas com dados pessoais ou sigilosos para versões públicas do site.
 
