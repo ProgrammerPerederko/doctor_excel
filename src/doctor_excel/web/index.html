@@ -244,36 +244,49 @@
         </div>
       </div>
 
-      <div id="res-area" class="cartao area"></div>
+      <div class="modos visao" role="group" aria-label="Como ver o resultado">
+        <button type="button" class="modo" data-visao="relatorio" aria-pressed="true">Relatório</button>
+        <button type="button" class="modo" data-visao="dashboard" aria-pressed="false">Dashboard</button>
+      </div>
 
-      <section class="bloco" aria-labelledby="titulo-kpis">
-        <h2 id="titulo-kpis">Indicadores</h2>
-        <div id="res-kpis" class="kpis"></div>
-        <div id="res-detalhes" class="detalhes"></div>
-      </section>
+      <div id="res-relatorio" class="visao-conteudo">
+        <div id="res-area" class="cartao area"></div>
 
-      <section class="bloco" id="bloco-sugestoes" aria-labelledby="titulo-sugestoes">
-        <h2 id="titulo-sugestoes">Daria para medir também</h2>
-        <p class="suave">Indicadores desta área que a planilha quase permite calcular. Com as colunas que faltam, eles aparecem aqui.</p>
-        <div id="res-sugestoes" class="sugestoes"></div>
-      </section>
+        <section class="bloco" aria-labelledby="titulo-kpis">
+          <h2 id="titulo-kpis">Indicadores</h2>
+          <div id="res-kpis" class="kpis"></div>
+          <div id="res-detalhes" class="detalhes"></div>
+        </section>
 
-      <section class="bloco" aria-labelledby="titulo-alteracoes">
-        <h2 id="titulo-alteracoes">O que foi alterado</h2>
-        <div class="cartao alteracoes">
-          <ul id="res-resumo-alteracoes" class="lista-contagem"></ul>
-          <details>
-            <summary>Ver cada alteração</summary>
-            <p class="suave" id="res-aviso-alteracoes"></p>
-            <div class="tabela-rolagem">
-              <table>
-                <thead><tr><th>Linha</th><th>Coluna</th><th>Antes</th><th>Depois</th><th>Motivo</th></tr></thead>
-                <tbody id="res-alteracoes"></tbody>
-              </table>
-            </div>
-          </details>
-        </div>
-      </section>
+        <section class="bloco" id="bloco-sugestoes" aria-labelledby="titulo-sugestoes">
+          <h2 id="titulo-sugestoes">Daria para medir também</h2>
+          <p class="suave">Indicadores desta área que a planilha quase permite calcular. Com as colunas que faltam, eles aparecem aqui.</p>
+          <div id="res-sugestoes" class="sugestoes"></div>
+        </section>
+
+        <section class="bloco" aria-labelledby="titulo-alteracoes">
+          <h2 id="titulo-alteracoes">O que foi alterado</h2>
+          <div class="cartao alteracoes">
+            <ul id="res-resumo-alteracoes" class="lista-contagem"></ul>
+            <details>
+              <summary>Ver cada alteração</summary>
+              <p class="suave" id="res-aviso-alteracoes"></p>
+              <div class="tabela-rolagem">
+                <table>
+                  <thead><tr><th>Linha</th><th>Coluna</th><th>Antes</th><th>Depois</th><th>Motivo</th></tr></thead>
+                  <tbody id="res-alteracoes"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        </section>
+      </div>
+
+      <div id="res-dashboard" class="dashboard visao-conteudo" hidden></div>
+      <div id="dash-dica" class="dash-dica" role="tooltip" hidden>
+        <strong id="dash-dica-valor"></strong>
+        <span id="dash-dica-rotulo"></span>
+      </div>
     </section>
   </main>
   <footer class="rodape">

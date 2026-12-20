@@ -349,6 +349,8 @@ function mostrarResultado(dados) {
   desenharKpis(dados.indicadores);
   desenharSugestoes(dados.sugestoes);
   desenharAlteracoes(dados);
+  resultadoAtual = dados;
+  trocarVisao(visaoAtual); // a escolha (relatório ou dashboard) vale para o próximo resultado também
   mostrar("tela-resultado");
 }
 
@@ -877,6 +879,221 @@ async function apagarHistorico(botao) {
   }
 }
 
+// ---------- dashboard ----------
+// Gráficos feitos à mão, em HTML: nenhuma biblioteca externa (a CSP bloquearia, e os
+// dados da planilha não saem do site). Todo texto entra com textContent: rótulos como
+// nome de cliente e de produto vêm da planilha de quem enviou.
+const MOEDA_CURTA = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", notation: "compact", maximumFractionDigits: 1 });
+const NUMERO_CURTO = new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 });
+const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const E_MES = /^(\d{2})\/(\d{4})$/;
+let resultadoAtual = null;
+let visaoAtual = "relatorio";
+
+// Valor curto para cartões e rótulos de barra; o valor completo vai na dica e na tabela.
+function formatarCurto(valor, unidade) {
+  if (valor === null || valor === undefined) return "—";
+  if (Math.abs(valor) < 100000) return formatar(valor, unidade);
+  if (unidade === "R$") return MOEDA_CURTA.format(valor);
+  return unidade ? `${NUMERO_CURTO.format(valor)} ${unidade}` : NUMERO_CURTO.format(valor);
+}
+
+function rotuloDoMes(rotulo) {
+  const [, mes, ano] = rotulo.match(E_MES);
+  return `${MESES[Number(mes) - 1]}/${ano.slice(2)}`;
+}
+
+function trocarVisao(visao) {
+  visaoAtual = visao;
+  for (const botao of document.querySelectorAll("[data-visao]")) {
+    botao.setAttribute("aria-pressed", String(botao.dataset.visao === visao));
+  }
+  $("#res-relatorio").hidden = visao !== "relatorio";
+  $("#res-dashboard").hidden = visao !== "dashboard";
+  esconderDica();
+  if (visao === "dashboard" && resultadoAtual) desenharDashboard(resultadoAtual);
+}
+
+function desenharDashboard(dados) {
+  const painel = $("#res-dashboard");
+  painel.replaceChildren();
+
+  const comValor = dados.indicadores.filter((i) => i.valor !== null && i.valor !== undefined);
+  if (comValor.length) {
+    const cartoes = elemento("div", "dash-cartoes");
+    for (const i of comValor) cartoes.append(criarCartaoDeIndicador(i));
+    painel.append(cartoes);
+  }
+  painel.append(criarQualidade(dados));
+
+  // Indicadores com o mesmo detalhamento (ex.: "por Nome" e "por Cliente" da mesma
+  // coluna) viram um gráfico só.
+  const vistos = new Set();
+  const graficos = elemento("div", "dash-graficos");
+  for (const i of dados.indicadores) {
+    if (!i.detalhe.length) continue;
+    const chave = JSON.stringify(i.detalhe);
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    graficos.append(criarGrafico(i));
+  }
+  if (graficos.children.length) {
+    painel.append(graficos);
+  } else {
+    painel.append(elemento("p", "suave", "Esta planilha não tem colunas de data ou de categoria para montar gráficos. Os números acima valem para ela inteira."));
+  }
+}
+
+function criarCartaoDeIndicador(i) {
+  const cartao = elemento("div", "cartao dash-cartao");
+  const valor = elemento("p", "dash-valor", formatarCurto(i.valor, i.unidade));
+  valor.title = formatar(i.valor, i.unidade);
+  cartao.append(elemento("p", "dash-rotulo", i.nome), valor);
+  cartao.title = i.o_que_mede;
+  return cartao;
+}
+
+function criarQualidade(dados) {
+  const cartao = elemento("section", "cartao dash-qualidade");
+  const titulo = elemento("h3", null, "Qualidade dos dados");
+  const contagem = { alta: 0, media: 0, baixa: 0 };
+  for (const p of problemasAtuais) contagem[p.gravidade] = (contagem[p.gravidade] || 0) + 1;
+  const total = contagem.alta + contagem.media + contagem.baixa;
+  const resumo = elemento("p", "suave",
+    `${NUMERO.format(dados.linhas_antes)} → ${NUMERO.format(dados.linhas_depois)} linhas · ` +
+    `${NUMERO.format(dados.total_alteracoes)} alterações · ${total} ${total === 1 ? "problema encontrado" : "problemas encontrados"}`);
+  cartao.append(titulo, resumo);
+  if (!total) {
+    cartao.append(elemento("p", "suave", "Nenhum problema encontrado no diagnóstico."));
+    return cartao;
+  }
+
+  // Barra segmentada: um todo (os problemas) dividido por gravidade.
+  const barra = elemento("div", "dash-segmentos");
+  barra.setAttribute("role", "img");
+  barra.setAttribute("aria-label", "Problemas por gravidade: " +
+    GRAVIDADES.map((g) => `${contagem[g.chave]} de gravidade ${g.rotulo.toLowerCase()}`).join(", "));
+  const legenda = elemento("ul", "dash-legenda");
+  for (const g of GRAVIDADES) {
+    const n = contagem[g.chave];
+    const item = elemento("li");
+    item.append(elemento("span", `dash-amostra segmento-${g.chave}`), elemento("span", null, `${g.rotulo}: ${n}`));
+    legenda.append(item);
+    if (!n) continue;
+    const parte = elemento("span", `dash-segmento segmento-${g.chave}`);
+    parte.style.flexGrow = String(n);
+    const porcento = Math.round((n / total) * 100);
+    if (porcento >= 12) parte.append(elemento("span", "dash-segmento-texto", `${porcento}%`));
+    ligarDica(parte, `${n} (${porcento}%)`, `Gravidade ${g.rotulo.toLowerCase()}`);
+    barra.append(parte);
+  }
+  cartao.append(barra, legenda);
+  return cartao;
+}
+
+function criarGrafico(i) {
+  const cartao = elemento("section", "cartao dash-grafico");
+  cartao.append(elemento("h3", null, i.nome), elemento("p", "suave", i.o_que_mede));
+  const porMes = i.detalhe.every((d) => E_MES.test(String(d.rotulo)));
+  cartao.append(porMes ? criarColunas(i) : criarBarras(i), criarTabela(i, porMes));
+  return cartao;
+}
+
+// Ranking: barras horizontais, do maior para o menor (a ordem que a API já manda).
+function criarBarras(i) {
+  const lista = elemento("div", "dash-barras");
+  lista.setAttribute("role", "list");
+  const maximo = i.unidade === "%" ? 100 : Math.max(...i.detalhe.map((d) => d.valor), 0);
+  for (const { rotulo, valor } of i.detalhe) {
+    const linha = elemento("div", "dash-barra-linha");
+    linha.setAttribute("role", "listitem");
+    linha.tabIndex = 0;
+    const trilho = elemento("span", "dash-trilho");
+    const barra = elemento("span", "dash-barra");
+    barra.style.width = `${maximo > 0 ? Math.max(0, (valor / maximo) * 100) : 0}%`;
+    trilho.append(barra, elemento("span", "dash-barra-valor", formatarCurto(valor, i.unidade)));
+    linha.append(elemento("span", "dash-barra-rotulo", String(rotulo)), trilho);
+    linha.setAttribute("aria-label", `${rotulo}: ${formatar(valor, i.unidade)}`);
+    ligarDica(linha, formatar(valor, i.unidade), String(rotulo));
+    lista.append(linha);
+  }
+  return lista;
+}
+
+// Série por mês: colunas crescendo da mesma linha de base.
+function criarColunas(i) {
+  const caixa = elemento("div", "dash-colunas");
+  caixa.setAttribute("role", "list");
+  const maximo = Math.max(...i.detalhe.map((d) => d.valor), 0);
+  const indiceDoMaior = i.detalhe.findIndex((d) => d.valor === maximo);
+  const poucos = i.detalhe.length <= 6;
+  i.detalhe.forEach(({ rotulo, valor }, n) => {
+    const coluna = elemento("div", "dash-coluna");
+    coluna.setAttribute("role", "listitem");
+    coluna.tabIndex = 0;
+    const area = elemento("div", "dash-coluna-area");
+    // Com muitos meses, só o maior e o último ganham número (o resto fica na dica e na tabela).
+    const comNumero = poucos || n === indiceDoMaior || n === i.detalhe.length - 1;
+    const numero = elemento("span", "dash-coluna-valor", comNumero ? formatarCurto(valor, i.unidade) : "");
+    const barra = elemento("span", "dash-coluna-barra");
+    // 20px ficam livres em cima para o número da coluna mais alta.
+    const fracao = maximo > 0 ? Math.max(0, valor / maximo) : 0;
+    barra.style.height = `calc((100% - 20px) * ${fracao.toFixed(4)})`;
+    area.append(numero, barra);
+    coluna.append(area, elemento("span", "dash-coluna-rotulo", rotuloDoMes(String(rotulo))));
+    coluna.setAttribute("aria-label", `${rotulo}: ${formatar(valor, i.unidade)}`);
+    ligarDica(coluna, formatar(valor, i.unidade), String(rotulo));
+    caixa.append(coluna);
+  });
+  return caixa;
+}
+
+// A tabela garante que nenhum número dependa do mouse nem da cor.
+function criarTabela(i, porMes) {
+  const detalhes = elemento("details", "dash-tabela");
+  detalhes.append(elemento("summary", null, "Ver tabela"));
+  const tabela = elemento("table");
+  const cabeca = elemento("tr");
+  cabeca.append(elemento("th", null, porMes ? "Mês" : "Item"), elemento("th", "numero-col", "Valor"));
+  const thead = elemento("thead");
+  thead.append(cabeca);
+  const corpo = elemento("tbody");
+  for (const { rotulo, valor } of i.detalhe) {
+    const linha = elemento("tr");
+    linha.append(elemento("td", null, String(rotulo)), elemento("td", "numero-col", formatar(valor, i.unidade)));
+    corpo.append(linha);
+  }
+  tabela.append(thead, corpo);
+  detalhes.append(tabela);
+  return detalhes;
+}
+
+// Uma dica só, para todo o dashboard: o valor em destaque e o rótulo embaixo.
+function ligarDica(alvo, valor, rotulo) {
+  const mostrarDica = (x, y) => {
+    $("#dash-dica-valor").textContent = valor;
+    $("#dash-dica-rotulo").textContent = rotulo;
+    const dica = $("#dash-dica");
+    dica.hidden = false;
+    const largura = dica.offsetWidth;
+    dica.style.left = `${Math.min(Math.max(8, x - largura / 2), window.innerWidth - largura - 8)}px`;
+    dica.style.top = `${Math.max(8, y - dica.offsetHeight - 12)}px`;
+  };
+  alvo.addEventListener("pointermove", (e) => mostrarDica(e.clientX, e.clientY));
+  alvo.addEventListener("pointerleave", esconderDica);
+  alvo.addEventListener("focus", () => {
+    const caixa = alvo.getBoundingClientRect();
+    mostrarDica(caixa.left + caixa.width / 2, caixa.top);
+  });
+  alvo.addEventListener("blur", esconderDica);
+}
+
+function esconderDica() {
+  const dica = $("#dash-dica");
+  if (dica) dica.hidden = true;
+}
+// ---------- fim do dashboard ----------
+
 // ---------- privacidade ----------
 // O prazo vem da API, para o aviso nunca contradizer a configuração do servidor.
 async function mostrarPrazoDeRetencao() {
@@ -909,6 +1126,8 @@ function iniciar() {
     if (e.target.closest("[data-acao='voltar']")) voltar();
     const botaoBaixar = e.target.closest("[data-acao='baixar']");
     if (botaoBaixar) baixar(botaoBaixar);
+    const botaoVisao = e.target.closest("[data-visao]");
+    if (botaoVisao) trocarVisao(botaoVisao.dataset.visao);
     const botaoModo = e.target.closest("[data-modo]");
     if (botaoModo) trocarModo(botaoModo.dataset.modo);
     if (e.target.closest("[data-acao='sem-conta']")) continuarSemConta();
@@ -931,6 +1150,7 @@ function iniciar() {
     const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
     if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
+  window.addEventListener("scroll", esconderDica, { passive: true });
   $("#form-entrada").addEventListener("submit", (e) => { e.preventDefault(); entrar(); });
   $("#form-excluir").addEventListener("submit", (e) => { e.preventDefault(); excluirMinhaConta(); });
   $("#form-tratamento").addEventListener("submit", (e) => { e.preventDefault(); tratar(); });
