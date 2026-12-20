@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -82,3 +84,15 @@ def test_etapas_do_diagnostico_e_do_tratamento(cliente):
     assert "ETAPAS_DIAGNOSTICO" in script and "ETAPAS_TRATAMENTO" in script
     # o progresso é estimado: a barra não pode chegar a 100% antes da resposta
     assert "comEtapas(" in script
+
+
+def test_botao_de_voltar_existe_e_comeca_escondido(cliente):
+    """Na primeira tela não há para onde voltar (issue #88)."""
+    pagina = cliente.get("/").text
+    assert re.search(r'<button[^>]*data-acao="voltar"[^>]*hidden', pagina)
+    assert 'data-acao="voltar-diagnostico"' not in pagina  # o "← Voltar" substitui
+
+
+def test_carregamento_nao_entra_no_caminho_de_volta(cliente):
+    script = cliente.get("/app.js").text
+    assert "TELAS_DE_PASSAGEM" in script and '"tela-carregando"' in script
