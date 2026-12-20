@@ -16,6 +16,12 @@ from enum import StrEnum
 import pandas as pd
 
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM
+from doctor_excel.qualidade import (
+    e_erro_do_excel,
+    e_vazio_disfarcado,
+    limites_de_outlier,
+    linhas_de_total,
+)
 from doctor_excel.tipos import interpretar_data, interpretar_numero
 
 # Mesma régua da qualidade: a coluna é de um tipo quando 80% dos valores preenchidos são dele.
@@ -114,3 +120,162 @@ def converter_tipos(
             novos.append(novo)
         convertidos[nome] = pd.Series(novos, index=dados.index, dtype=dtype)
     return convertidos, tipos, alteracoes
+
+
+# ---------- tratamento completo (configurável) ----------
+
+@dataclass(frozen=True)
+class Opcoes:
+    """O que corrigir. Cada correção pode ser desligada.
+
+    Limpar outliers vem desligado: um valor muito fora do padrão pode ser uma
+    venda grande de verdade, então só sai se a pessoa pedir.
+    """
+    remover_linhas_vazias: bool = True
+    remover_linhas_de_total: bool = True
+    tirar_espacos: bool = True
+    limpar_vazios_disfarcados: bool = True
+    limpar_erros_do_excel: bool = True
+    converter_tipos: bool = True
+    remover_linhas_duplicadas: bool = True
+    limpar_outliers: bool = False
+
+
+@dataclass
+class ResultadoTratamento:
+    dados: pd.DataFrame
+    tipos: dict[str, TipoColuna]
+    alteracoes: list[Alteracao]
+
+
+def _resumo_da_linha(linha: pd.Series) -> str:
+    return " | ".join(str(v) for v in linha if pd.notna(v))
+
+
+def _remover_linhas(dados, mascara, motivo, alteracoes):
+    """Tira as linhas marcadas e registra cada uma. `motivo` pode ser texto ou função."""
+    for indice in dados.index[mascara]:
+        linha = dados.loc[indice]
+        texto = motivo(indice) if callable(motivo) else motivo
+        alteracoes.append(Alteracao(int(linha[COLUNA_LINHA_ORIGEM]), None,
+                                    _resumo_da_linha(linha.drop(COLUNA_LINHA_ORIGEM)),
+                                    None, texto))
+    return dados[~mascara]
+
+
+def _corrigir_celulas(dados, regra, corrigir, motivo, alteracoes):
+    """Aplica `corrigir` em toda célula em que `regra` é verdadeira, registrando cada uma."""
+    for nome in (n for n in dados.columns if n != COLUNA_LINHA_ORIGEM):
+        coluna = dados[nome]
+        for indice in coluna.index[coluna.map(regra)]:
+            antes = coluna.at[indice]
+            depois = corrigir(antes)
+            alteracoes.append(Alteracao(int(dados.at[indice, COLUNA_LINHA_ORIGEM]), nome,
+                                        antes, depois, motivo))
+            dados.at[indice, nome] = depois
+
+
+def _arrumar_nomes(dados, tirar_espacos, alteracoes):
+    """Nomes de coluna sem espaço nas pontas (se pedido) e sempre únicos.
+
+    Nome único não é opcional: sem ele, dados["Valor"] devolveria duas colunas
+    e a conversão de tipos não saberia qual converter.
+    """
+    usados: set[str] = set()
+    novos = []
+    for nome in dados.columns:
+        if nome == COLUNA_LINHA_ORIGEM:
+            novos.append(nome)
+            continue
+        base = nome.strip() if tirar_espacos else nome
+        final, contador = base, 2
+        while final in usados:
+            final, contador = f"{base} ({contador})", contador + 1
+        usados.add(final)
+        novos.append(final)
+        if final != nome:
+            motivos = []
+            if base != nome:
+                motivos.append("espaço no nome removido")
+            if final != base:
+                motivos.append("nome repetido: coluna renomeada")
+            alteracoes.append(Alteracao(None, nome, nome, final, "; ".join(motivos)))
+    dados.columns = novos
+    return dados
+
+
+def _remover_duplicadas(dados, alteracoes):
+    so_dados = dados.drop(columns=COLUNA_LINHA_ORIGEM)
+    preenchidas = so_dados.notna().any(axis=1)
+    copias = so_dados.duplicated(keep="first") & preenchidas
+    if not copias.any():
+        return dados
+    # para cada cópia, acha a linha original (a primeira com o mesmo conteúdo)
+    chaves = so_dados.astype(str).apply(tuple, axis=1)
+    primeira = {}
+    for indice, chave in chaves.items():
+        primeira.setdefault(chave, int(dados.at[indice, COLUNA_LINHA_ORIGEM]))
+    return _remover_linhas(dados, copias,
+                           lambda i: f"cópia da linha {primeira[chaves[i]]} removida",
+                           alteracoes)
+
+
+def _limpar_outliers(dados, tipos, alteracoes):
+    for nome, tipo in tipos.items():
+        if tipo is not TipoColuna.NUMERO:
+            continue
+        numeros = dados[nome].map(_como_numero).astype(float)
+        limites = limites_de_outlier(numeros)
+        if limites is None:
+            continue
+        minimo, maximo = limites
+        fora = (numeros < minimo) | (numeros > maximo)
+        for indice in dados.index[fora]:
+            alteracoes.append(Alteracao(int(dados.at[indice, COLUNA_LINHA_ORIGEM]), nome,
+                                        dados.at[indice, nome], None, "outlier: virou vazio"))
+            dados.at[indice, nome] = float("nan")
+
+
+def tratar(bronze: pd.DataFrame, opcoes: Opcoes | None = None) -> ResultadoTratamento:
+    """Leva a bronze para a silver aplicando as correções escolhidas, nesta ordem:
+
+    1. linhas vazias e linhas de total saem primeiro, para não atrapalharem o resto;
+    2. espaços, vazios disfarçados e erros do Excel, para a conversão receber valores limpos;
+    3. conversão de tipos;
+    4. duplicadas por último, porque "Ana " e "Ana" só viram cópias depois de limpos;
+    5. outliers, só se pedido.
+    """
+    opcoes = opcoes or Opcoes()
+    alteracoes: list[Alteracao] = []
+    dados = bronze.copy()  # a bronze nunca é alterada
+
+    if opcoes.remover_linhas_vazias:
+        vazias = dados.drop(columns=COLUNA_LINHA_ORIGEM).isna().all(axis=1)
+        dados = _remover_linhas(dados, vazias, "linha vazia removida", alteracoes)
+    if opcoes.remover_linhas_de_total:
+        dados = _remover_linhas(dados, linhas_de_total(dados),
+                                "linha de total removida: contava o valor duas vezes", alteracoes)
+
+    dados = _arrumar_nomes(dados, opcoes.tirar_espacos, alteracoes)
+    if opcoes.tirar_espacos:
+        _corrigir_celulas(dados, lambda v: isinstance(v, str) and v != v.strip()
+                          and v.strip() != "", str.strip, "espaço sobrando removido", alteracoes)
+    if opcoes.limpar_vazios_disfarcados:
+        _corrigir_celulas(dados, e_vazio_disfarcado, lambda _: None,
+                          "vazio disfarçado: virou vazio", alteracoes)
+    if opcoes.limpar_erros_do_excel:
+        _corrigir_celulas(dados, e_erro_do_excel, lambda _: None,
+                          "erro do Excel: virou vazio", alteracoes)
+
+    if opcoes.converter_tipos:
+        dados, tipos, conversoes = converter_tipos(dados)
+        alteracoes.extend(conversoes)
+    else:
+        tipos = {n: inferir_tipo(dados[n]) for n in dados.columns if n != COLUNA_LINHA_ORIGEM}
+
+    if opcoes.remover_linhas_duplicadas:
+        dados = _remover_duplicadas(dados, alteracoes)
+    if opcoes.limpar_outliers:
+        _limpar_outliers(dados, tipos, alteracoes)
+
+    return ResultadoTratamento(dados.reset_index(drop=True), tipos, alteracoes)
