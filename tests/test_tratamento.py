@@ -148,3 +148,14 @@ def test_tratamento_nunca_altera_a_bronze(bronze):
     copia = dados.copy()
     tratar(dados, Opcoes(limpar_outliers=True))
     pd.testing.assert_frame_equal(dados, copia)
+
+
+def test_linha_removida_fica_registrada_de_um_jeito_legivel(bronze):
+    """O resumo da linha vai para a tela e para a aba "Alterações" do Excel."""
+    from datetime import datetime
+
+    dados = bronze(["NF", "Data", "Valor"], [[45039.0, datetime(2026, 1, 24), 10.5],
+                                             [45039.0, datetime(2026, 1, 24), 10.5]])
+    [copia] = [a for a in tratar(dados).alteracoes if a.coluna is None]
+    assert copia.antes == "45039 | 24/01/2026 | 10,50"
+

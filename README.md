@@ -58,8 +58,11 @@ O diferencial do Doctor Excel: em vez de só somar colunas, ele reconhece **o qu
 
 Planilhas que não são de nenhuma dessas áreas recebem os KPIs gerais: registros, total, média, evolução por mês e ranking por categoria.
 
-### 6. Site para enviar a planilha
-Tela de envio (arrastar e soltar), diagnóstico agrupado por gravidade e estados de carregando e de erro.
+### 6. Site
+1. **Envio:** arrastar e soltar um `.xlsx` ou `.csv`.
+2. **Diagnóstico:** problemas agrupados por gravidade, com a coluna e as linhas de cada um (espaços escondidos aparecem como `·`).
+3. **Tratamento:** a pessoa escolhe o que corrigir (limpar outliers vem desmarcado).
+4. **Resultado:** a área reconhecida e por quê, os KPIs com "como é calculado", os rankings, o "daria para medir também", cada alteração feita e o download do Excel ou do CSV tratado.
 
 ## Como funciona
 O projeto segue a **arquitetura medalhão**, comum em engenharia de dados:
@@ -154,7 +157,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - [x] Fase 3 — Tratamento (silver)
 - [x] Fase 4 — Persistência em SQLite
 - [x] Fase 5 — Análises e KPIs (gold): logística e vendas *(próximas áreas: financeiro, estoque e compras, RH)*
-- [ ] Fase 6 — API + site *(em andamento: falta a tela de resultado, com o download da planilha tratada)*
+- [x] Fase 6 — API + site
 - [ ] Fase 7 — Deploy na nuvem
 
 ## Como o projeto é desenvolvido

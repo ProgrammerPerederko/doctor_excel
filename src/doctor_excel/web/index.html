@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Doctor Excel · Diagnóstico de planilhas</title>
-  <meta name="description" content="Envie uma planilha e veja cada problema de qualidade de dados, onde ele está e quanto ele pesa.">
+  <meta name="description" content="Envie uma planilha e veja cada problema de qualidade de dados, a planilha tratada e os indicadores da sua área.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -49,9 +49,9 @@
     <section id="tela-carregando" class="tela" hidden>
       <div class="cartao cartao-central">
         <span class="spinner" aria-hidden="true"></span>
-        <h2>Examinando sua planilha…</h2>
+        <h2 id="carregando-titulo">Examinando sua planilha…</h2>
         <p class="mono suave" id="carregando-arquivo"></p>
-        <p class="suave">Lendo o arquivo, achando o cabeçalho e verificando a qualidade dos dados.</p>
+        <p class="suave" id="carregando-texto">Lendo o arquivo, achando o cabeçalho e verificando a qualidade dos dados.</p>
       </div>
     </section>
 
@@ -89,6 +89,21 @@
           <hr>
           <h3>Por dimensão de qualidade</h3>
           <ul id="resumo-dimensao" class="lista-contagem"></ul>
+          <hr>
+          <h3>Tratar a planilha</h3>
+          <p class="suave">Escolha o que corrigir. Toda mudança fica registrada, e a planilha original não é alterada.</p>
+          <form id="form-tratamento" class="opcoes">
+            <label class="opcao"><input type="checkbox" name="remover_linhas_vazias" checked> Remover linhas vazias</label>
+            <label class="opcao"><input type="checkbox" name="remover_linhas_de_total" checked> Remover linhas de total</label>
+            <label class="opcao"><input type="checkbox" name="remover_linhas_duplicadas" checked> Remover linhas repetidas</label>
+            <label class="opcao"><input type="checkbox" name="tirar_espacos" checked> Tirar espaços sobrando</label>
+            <label class="opcao"><input type="checkbox" name="limpar_vazios_disfarcados" checked> Esvaziar "N/A", "-" e parecidos</label>
+            <label class="opcao"><input type="checkbox" name="limpar_erros_do_excel" checked> Esvaziar erros do Excel (#REF!)</label>
+            <label class="opcao"><input type="checkbox" name="converter_tipos" checked> Converter números e datas</label>
+            <label class="opcao"><input type="checkbox" name="limpar_outliers"> Esvaziar valores fora do padrão
+              <span class="suave">(pode ser uma venda real)</span></label>
+            <button type="submit" class="botao botao-primario">Tratar e ver os indicadores</button>
+          </form>
         </aside>
 
         <div class="problemas">
@@ -96,6 +111,52 @@
           <div id="lista-problemas" aria-live="polite"></div>
         </div>
       </div>
+    </section>
+
+    <!-- 5. Resultado do tratamento -->
+    <section id="tela-resultado" class="tela" hidden>
+      <div class="cabecalho">
+        <div>
+          <h1 id="res-titulo"></h1>
+          <p class="suave" id="res-meta"></p>
+        </div>
+        <div class="acoes">
+          <button class="botao botao-secundario" data-acao="voltar-diagnostico">Voltar ao diagnóstico</button>
+          <button class="botao botao-secundario" data-acao="baixar" data-formato="csv">Baixar CSV</button>
+          <button class="botao botao-primario" data-acao="baixar" data-formato="xlsx">Baixar Excel tratado</button>
+        </div>
+      </div>
+
+      <div id="res-area" class="cartao area"></div>
+
+      <section class="bloco" aria-labelledby="titulo-kpis">
+        <h2 id="titulo-kpis">Indicadores</h2>
+        <div id="res-kpis" class="kpis"></div>
+        <div id="res-detalhes" class="detalhes"></div>
+      </section>
+
+      <section class="bloco" id="bloco-sugestoes" aria-labelledby="titulo-sugestoes">
+        <h2 id="titulo-sugestoes">Daria para medir também</h2>
+        <p class="suave">Indicadores desta área que a planilha quase permite calcular. Com as colunas que faltam, eles aparecem aqui.</p>
+        <div id="res-sugestoes" class="sugestoes"></div>
+      </section>
+
+      <section class="bloco" aria-labelledby="titulo-alteracoes">
+        <h2 id="titulo-alteracoes">O que foi alterado</h2>
+        <div class="cartao alteracoes">
+          <ul id="res-resumo-alteracoes" class="lista-contagem"></ul>
+          <details>
+            <summary>Ver cada alteração</summary>
+            <p class="suave" id="res-aviso-alteracoes"></p>
+            <div class="tabela-rolagem">
+              <table>
+                <thead><tr><th>Linha</th><th>Coluna</th><th>Antes</th><th>Depois</th><th>Motivo</th></tr></thead>
+                <tbody id="res-alteracoes"></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
+      </section>
     </section>
   </main>
 </body>
