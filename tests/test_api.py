@@ -65,3 +65,19 @@ def test_upload_muito_maior_que_o_limite_e_barrado_antes_de_ler(cliente):
     resposta = enviar(cliente, "enorme.csv", b"a" * (TAMANHO_MAXIMO_BYTES * 2))
     assert resposta.status_code == 413
 
+
+
+def test_envio_em_pedacos_sem_content_length_tambem_e_barrado(cliente):
+    """Um envio "chunked" não manda Content-Length, então a primeira barreira não vê
+    o tamanho. O limite precisa contar os bytes à medida que eles chegam (issue #41)."""
+    def corpo_em_pedacos():
+        yield (b"--limite\r\nContent-Disposition: form-data; "
+               b'name="arquivo"; filename="a.csv"\r\n\r\n')
+        for _ in range(12):  # 12 MB, acima dos 10 MB
+            yield b"a" * (1024 * 1024)
+
+    resposta = cliente.post(
+        "/diagnostico", content=corpo_em_pedacos(),
+        headers={"content-type": "multipart/form-data; boundary=limite"})
+    assert "content-length" not in {k.lower() for k in resposta.request.headers}
+    assert resposta.status_code == 413
