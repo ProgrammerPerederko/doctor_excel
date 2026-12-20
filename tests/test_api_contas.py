@@ -31,7 +31,8 @@ def cliente(banco):
 
 
 def cadastrar(cliente, email="ana@exemplo.com", senha=SENHA, **extra):
-    return cliente.post("/contas", json={"email": email, "senha": senha}, **extra)
+    return cliente.post("/contas", json={"email": email, "senha": senha, "aceite_termos": True},
+                        **extra)
 
 
 def entrar(cliente, email="ana@exemplo.com", senha=SENHA, **extra):
