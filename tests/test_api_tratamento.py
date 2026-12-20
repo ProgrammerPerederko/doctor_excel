@@ -123,3 +123,48 @@ def test_arquivo_invalido_devolve_422_e_nao_salva_nada(cliente, banco):
     assert resposta.status_code == 422
     with sqlite3.connect(banco) as con:
         assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 0
+
+
+# ---------- um upload lento não pode travar o site (issue #75) ----------
+
+@pytest.mark.parametrize(("rota", "funcao"), [("/tratamento", "processar"),
+                                             ("/diagnostico", "ler_planilha")])
+def test_processamento_lento_nao_trava_as_outras_requisicoes(banco, monkeypatch, rota, funcao):
+    """Todas as requisições passam pelo mesmo loop de eventos. Se o pandas rodar
+    dentro dele, uma planilha grande deixa o site inteiro esperando."""
+    import threading
+    import time
+
+    import doctor_excel.api as api
+
+    original = getattr(api, funcao)
+
+    def lento(*args, **kwargs):
+        time.sleep(1.0)  # simula uma planilha grande
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(api, funcao, lento)
+
+    def conexao_de_teste():
+        con = sqlite3.connect(banco, check_same_thread=False)
+        criar_banco(con)
+        try:
+            yield con
+        finally:
+            con.close()
+
+    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    try:
+        # "with" faz todas as requisições usarem o mesmo loop de eventos, como no servidor
+        with TestClient(app) as cliente:
+            upload = threading.Thread(
+                target=lambda: cliente.post(rota, files={"arquivo": ("vendas.csv", CSV)}))
+            upload.start()
+            time.sleep(0.2)  # o upload já começou e está "processando"
+            inicio = time.perf_counter()
+            assert cliente.get("/saude").status_code == 200
+            espera = time.perf_counter() - inicio
+            upload.join()
+    finally:
+        app.dependency_overrides.clear()
+    assert espera < 0.5, f"/saude esperou {espera:.2f}s pelo upload"

@@ -22,6 +22,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Uploa
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from doctor_excel.exportacao import exportar_csv, exportar_excel
 from doctor_excel.indicadores import gerar_relatorio
@@ -206,9 +207,14 @@ def saude() -> dict[str, str]:
 @app.post("/diagnostico", response_model=DiagnosticoSaida)
 async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
     conteudo = await ler_com_limite(arquivo)
+    # O pandas é lento e não é async: rodar aqui dentro seguraria o loop de eventos
+    # e o site inteiro esperaria. Numa thread, as outras requisições seguem atendidas.
+    return await run_in_threadpool(_diagnosticar, conteudo, arquivo.filename or "")
 
+
+def _diagnosticar(conteudo: bytes, nome: str) -> DiagnosticoSaida:
     try:
-        bruta = ler_planilha(conteudo, arquivo.filename or "")
+        bruta = ler_planilha(conteudo, nome)
     except ErroDeIngestao as erro:
         # Erro do usuário (arquivo inválido) vira 422 com mensagem clara.
         # Qualquer outro erro é bug nosso e deve aparecer como 500.
@@ -224,11 +230,10 @@ async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
     )
 
 
-async def _processar_upload(arquivo: UploadFile, opcoes: Opcoes,
-                            conexao: sqlite3.Connection) -> Processamento:
-    conteudo = await ler_com_limite(arquivo)
+def _processar(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
+               opcoes: Opcoes) -> Processamento:
     try:
-        return processar(conexao, conteudo, arquivo.filename or "", opcoes)
+        return processar(conexao, conteudo, nome, opcoes)
     except ErroDeIngestao as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from erro
 
@@ -252,7 +257,15 @@ async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
 
     O mesmo arquivo com as mesmas opções não é reprocessado: vem do banco.
     """
-    feito = await _processar_upload(arquivo, opcoes, conexao)
+    conteudo = await ler_com_limite(arquivo)
+    nome = arquivo.filename or ""
+    # Leitura, tratamento, banco e KPIs rodam numa thread (ver /diagnostico).
+    return await run_in_threadpool(_montar_tratamento, conexao, conteudo, nome, opcoes)
+
+
+def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
+                       opcoes: Opcoes) -> TratamentoSaida:
+    feito = _processar(conexao, conteudo, nome, opcoes)
     relatorio = gerar_relatorio(feito.tratamento)
     (linhas_antes,) = conexao.execute(
         "SELECT COUNT(*) FROM linhas_bronze WHERE arquivo_id = ?", (feito.arquivo_id,)
@@ -260,7 +273,7 @@ async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
     alteracoes = feito.tratamento.alteracoes
     area = relatorio.area
     return TratamentoSaida(
-        arquivo=arquivo.filename or "",
+        arquivo=nome,
         reaproveitado=feito.reaproveitado,
         linhas_antes=linhas_antes,
         linhas_depois=len(feito.tratamento.dados),
@@ -304,11 +317,18 @@ async def tratamento_download(
 ) -> Response:
     """Devolve a planilha tratada. O site reenvia o arquivo em vez de pedir por um id:
     como o banco reconhece o hash, nada é reprocessado e nenhum id fica exposto."""
-    feito = await _processar_upload(arquivo, opcoes, conexao)
-    conteudo = (exportar_excel if formato == "xlsx" else exportar_csv)(feito.tratamento)
+    conteudo = await ler_com_limite(arquivo)
+    arquivo_tratado = await run_in_threadpool(
+        _exportar, conexao, conteudo, arquivo.filename or "", opcoes, formato)
     nome = f"{_nome_seguro(arquivo.filename or '')}_tratado.{formato}"
-    return Response(content=conteudo, media_type=_TIPOS_DE_ARQUIVO[formato],
+    return Response(content=arquivo_tratado, media_type=_TIPOS_DE_ARQUIVO[formato],
                     headers={"Content-Disposition": f'attachment; filename="{nome}"'})
+
+
+def _exportar(conexao: sqlite3.Connection, conteudo: bytes, nome: str, opcoes: Opcoes,
+              formato: str) -> bytes:
+    feito = _processar(conexao, conteudo, nome, opcoes)
+    return (exportar_excel if formato == "xlsx" else exportar_csv)(feito.tratamento)
 
 
 # O site (HTML, CSS e JS) é servido pela própria API. Esta linha fica por ÚLTIMO:
