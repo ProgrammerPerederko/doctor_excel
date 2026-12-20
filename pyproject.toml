@@ -6,6 +6,9 @@ requires-python = ">=3.11"
 dependencies = [
     "pandas>=2.2",
     "openpyxl>=3.1",
+    # Sem ele, o openpyxl não se protege de XML malicioso dentro do .xlsx
+    # (ex.: "billion laughs", que trava o servidor). Ver issue #74.
+    "defusedxml>=0.7",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
