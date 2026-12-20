@@ -1,0 +1,125 @@
+"""API de tratamento: KPIs, sugestões e download."""
+import io
+import re
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+
+from doctor_excel.api import app, obter_conexao
+from doctor_excel.persistencia import criar_banco
+
+CSV = (
+    b"Pedido;Data da Venda;Cliente;Produto;Qtd;Valor Total\n"
+    b"1;05/01/2026;Ana ;Cabo;10;R$ 600,00\n"
+    b"2;06/01/2026;Bia;Disjuntor;5;N/A\n"
+    b"1;05/01/2026;Ana ;Cabo;10;R$ 600,00\n"
+    b"3;03/02/2026;Caio;Cabo;15;R$ 900,00\n"
+)
+
+
+@pytest.fixture
+def banco(tmp_path):
+    return tmp_path / "teste.sqlite"
+
+
+@pytest.fixture
+def cliente(banco):
+    def conexao_de_teste():
+        con = sqlite3.connect(banco, check_same_thread=False)
+        criar_banco(con)
+        try:
+            yield con
+        finally:
+            con.close()
+
+    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def tratar(cliente, conteudo=CSV, nome="vendas.csv", **opcoes):
+    return cliente.post("/tratamento", files={"arquivo": (nome, conteudo)},
+                        data={k: str(v).lower() for k, v in opcoes.items()})
+
+
+def test_devolve_area_kpis_sugestoes_e_alteracoes(cliente):
+    resposta = tratar(cliente)
+    assert resposta.status_code == 200
+    corpo = resposta.json()
+    assert corpo["area"]["nome"] == "vendas"
+    assert {"coluna": "Cliente", "papel": "cliente"} in corpo["area"]["evidencias"]
+    kpis = {k["nome"]: k for k in corpo["indicadores"]}
+    assert kpis["Faturamento"]["valor"] == 1500.0
+    assert kpis["Faturamento"]["formula"]
+    assert corpo["linhas_antes"] == 4 and corpo["linhas_depois"] == 3  # a cópia saiu
+    motivos = {m["motivo"] for m in corpo["resumo_alteracoes"]}
+    assert "cópia da linha 2 removida" in motivos
+    assert corpo["total_alteracoes"] == len(corpo["alteracoes"])
+
+
+def test_alteracoes_chegam_como_texto_para_a_tela(cliente):
+    alteracoes = tratar(cliente).json()["alteracoes"]
+    espaco = next(a for a in alteracoes if a["motivo"] == "espaço sobrando removido")
+    assert (espaco["linha"], espaco["coluna"], espaco["antes"], espaco["depois"]) == (
+        2, "Cliente", "Ana ", "Ana")
+    data = next(a for a in alteracoes if a["coluna"] == "Data da Venda")
+    assert data["depois"] == "05/01/2026"  # data no formato brasileiro
+
+
+def test_mesmo_arquivo_nao_e_reprocessado(cliente, banco):
+    assert tratar(cliente).json()["reaproveitado"] is False
+    assert tratar(cliente, nome="copia.csv").json()["reaproveitado"] is True
+    with sqlite3.connect(banco) as con:
+        assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 1
+
+
+def test_opcoes_mudam_o_tratamento(cliente):
+    corpo = tratar(cliente, remover_linhas_duplicadas=False).json()
+    assert corpo["linhas_depois"] == 4
+
+
+def test_resposta_nao_expoe_ids_do_banco(cliente):
+    """Com um id sequencial, alguém poderia pedir o tratamento de outra pessoa."""
+    corpo = tratar(cliente).text
+    assert "arquivo_id" not in corpo and "tratamento_id" not in corpo
+
+
+def test_download_em_excel(cliente):
+    resposta = cliente.post("/tratamento/download?formato=xlsx",
+                            files={"arquivo": ("vendas.csv", CSV)})
+    assert resposta.status_code == 200
+    assert "spreadsheetml" in resposta.headers["content-type"]
+    assert 'filename="vendas_tratado.xlsx"' in resposta.headers["content-disposition"]
+    livro = load_workbook(io.BytesIO(resposta.content))
+    assert livro.sheetnames == ["Dados tratados", "Alterações"]
+
+
+def test_download_em_csv(cliente):
+    resposta = cliente.post("/tratamento/download?formato=csv",
+                            files={"arquivo": ("vendas.csv", CSV)})
+    assert resposta.headers["content-type"].startswith("text/csv")
+    assert resposta.content.decode("utf-8-sig").startswith("Pedido;Data da Venda")
+
+
+def test_nome_do_arquivo_baixado_e_limpo(cliente):
+    """Aspas e ponto e vírgula no nome quebrariam o cabeçalho HTTP do download."""
+    resposta = cliente.post("/tratamento/download?formato=csv",
+                            files={"arquivo": ('ven"das;x\r\n.csv', CSV)})
+    cabecalho = resposta.headers["content-disposition"]
+    nome = re.fullmatch(r'attachment; filename="(.+)"', cabecalho).group(1)
+    assert re.fullmatch(r"[\w-]+_tratado\.csv", nome)  # só letra, número, - e _
+
+
+def test_formato_desconhecido_e_recusado(cliente):
+    resposta = cliente.post("/tratamento/download?formato=pdf",
+                            files={"arquivo": ("vendas.csv", CSV)})
+    assert resposta.status_code == 422
+
+
+def test_arquivo_invalido_devolve_422_e_nao_salva_nada(cliente, banco):
+    resposta = tratar(cliente, conteudo=b"isso nao e excel", nome="x.xlsx")
+    assert resposta.status_code == 422
+    with sqlite3.connect(banco) as con:
+        assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 0

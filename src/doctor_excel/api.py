@@ -7,26 +7,40 @@ e para os testes.
 """
 from __future__ import annotations
 
+import os
+import re
+import sqlite3
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict
+from datetime import date
 from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+import pandas as pd
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from doctor_excel.exportacao import exportar_csv, exportar_excel
+from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
+from doctor_excel.persistencia import Processamento, criar_banco, processar
 from doctor_excel.qualidade import diagnosticar
+from doctor_excel.tratamento import Opcoes
 
 TAMANHO_MAXIMO_BYTES = 10 * 1024 * 1024  # 10 MB
 TAMANHO_BLOCO = 1024 * 1024  # lê o upload de 1 em 1 MB
 FOLGA_MULTIPART = 64 * 1024  # o envio pelo formulário carrega cabeçalhos além do arquivo
 PASTA_WEB = Path(__file__).parent / "web"
+BANCO_PADRAO = Path("data") / "doctor_excel.sqlite"
+LIMITE_DE_ALTERACOES_NA_TELA = 500  # a lista completa vai na aba "Alterações" do Excel
 
 app = FastAPI(
     title="Doctor Excel",
-    description="Diagnóstico de qualidade de dados em planilhas.",
-    version="0.1.0",
+    description="Diagnóstico, tratamento e KPIs de planilhas.",
+    version="0.2.0",
 )
 
 
@@ -50,6 +64,105 @@ class DiagnosticoSaida(BaseModel):
     total_linhas: int
     colunas: list[str]
     problemas: list[ProblemaSaida]
+
+
+class EvidenciaSaida(BaseModel):
+    coluna: str
+    papel: str
+
+
+class AreaSaida(BaseModel):
+    nome: str
+    confianca: str
+    evidencias: list[EvidenciaSaida]
+
+
+class DetalheSaida(BaseModel):
+    rotulo: str
+    valor: float | int
+
+
+class IndicadorSaida(BaseModel):
+    nome: str
+    area: str
+    valor: float | int | None
+    unidade: str
+    o_que_mede: str
+    formula: str
+    colunas: list[str]
+    detalhe: list[DetalheSaida]
+
+
+class SugestaoSaida(BaseModel):
+    nome: str
+    o_que_mede: str
+    faltam: list[str]
+
+
+class AlteracaoSaida(BaseModel):
+    linha: int | None
+    coluna: str | None
+    antes: str | None
+    depois: str | None
+    motivo: str
+
+
+class MotivoSaida(BaseModel):
+    motivo: str
+    quantidade: int
+
+
+class TratamentoSaida(BaseModel):
+    """Repare que não há nenhum id do banco aqui: com um id sequencial, alguém
+    poderia pedir o tratamento de outra pessoa só trocando o número (IDOR)."""
+    arquivo: str
+    reaproveitado: bool
+    linhas_antes: int
+    linhas_depois: int
+    area: AreaSaida | None
+    indicadores: list[IndicadorSaida]
+    sugestoes: list[SugestaoSaida]
+    total_alteracoes: int
+    resumo_alteracoes: list[MotivoSaida]
+    alteracoes: list[AlteracaoSaida]
+
+
+# ---------- banco ----------
+
+def obter_conexao() -> Iterator[sqlite3.Connection]:
+    """Uma conexão por requisição. O caminho vem de DOCTOR_EXCEL_BANCO (padrão: data/).
+
+    check_same_thread=False porque o FastAPI pode abrir a conexão numa thread e
+    usá-la em outra. É seguro aqui: cada requisição tem a sua própria conexão.
+    """
+    caminho = Path(os.environ.get("DOCTOR_EXCEL_BANCO", BANCO_PADRAO))
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    conexao = sqlite3.connect(caminho, check_same_thread=False)
+    criar_banco(conexao)
+    try:
+        yield conexao
+    finally:
+        conexao.close()
+
+
+def opcoes_do_formulario(
+    remover_linhas_vazias: Annotated[bool, Form()] = True,
+    remover_linhas_de_total: Annotated[bool, Form()] = True,
+    tirar_espacos: Annotated[bool, Form()] = True,
+    limpar_vazios_disfarcados: Annotated[bool, Form()] = True,
+    limpar_erros_do_excel: Annotated[bool, Form()] = True,
+    converter_tipos: Annotated[bool, Form()] = True,
+    remover_linhas_duplicadas: Annotated[bool, Form()] = True,
+    limpar_outliers: Annotated[bool, Form()] = False,
+) -> Opcoes:
+    """As opções de tratamento chegam como campos do formulário, com os mesmos padrões."""
+    return Opcoes(remover_linhas_vazias, remover_linhas_de_total, tirar_espacos,
+                  limpar_vazios_disfarcados, limpar_erros_do_excel, converter_tipos,
+                  remover_linhas_duplicadas, limpar_outliers)
+
+
+Conexao = Annotated[sqlite3.Connection, Depends(obter_conexao)]
+OpcoesDoFormulario = Annotated[Opcoes, Depends(opcoes_do_formulario)]
 
 
 # ---------- proteção do upload ----------
@@ -109,6 +222,93 @@ async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
         colunas=[c for c in bruta.dados.columns if c != COLUNA_LINHA_ORIGEM],
         problemas=[ProblemaSaida(**asdict(p)) for p in diagnosticar(bruta.dados)],
     )
+
+
+async def _processar_upload(arquivo: UploadFile, opcoes: Opcoes,
+                            conexao: sqlite3.Connection) -> Processamento:
+    conteudo = await ler_com_limite(arquivo)
+    try:
+        return processar(conexao, conteudo, arquivo.filename or "", opcoes)
+    except ErroDeIngestao as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+
+
+def _para_tela(valor: object) -> str | None:
+    """Valor de uma alteração em texto, do jeito que o usuário reconhece."""
+    if valor is None or (not isinstance(valor, str) and pd.isna(valor)):
+        return None
+    if isinstance(valor, date):
+        return valor.strftime("%d/%m/%Y")
+    if isinstance(valor, float):
+        texto = f"{valor:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+        return texto.removesuffix(",00")
+    return str(valor)
+
+
+@app.post("/tratamento", response_model=TratamentoSaida)
+async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
+                     conexao: Conexao) -> TratamentoSaida:
+    """Trata a planilha e devolve a área, os KPIs, as sugestões e o que mudou.
+
+    O mesmo arquivo com as mesmas opções não é reprocessado: vem do banco.
+    """
+    feito = await _processar_upload(arquivo, opcoes, conexao)
+    relatorio = gerar_relatorio(feito.tratamento)
+    (linhas_antes,) = conexao.execute(
+        "SELECT COUNT(*) FROM linhas_bronze WHERE arquivo_id = ?", (feito.arquivo_id,)
+    ).fetchone()
+    alteracoes = feito.tratamento.alteracoes
+    area = relatorio.area
+    return TratamentoSaida(
+        arquivo=arquivo.filename or "",
+        reaproveitado=feito.reaproveitado,
+        linhas_antes=linhas_antes,
+        linhas_depois=len(feito.tratamento.dados),
+        area=AreaSaida(
+            nome=area.area.value, confianca=area.confianca.value,
+            evidencias=[EvidenciaSaida(coluna=c, papel=p.value) for c, p in area.evidencias],
+        ) if area else None,
+        indicadores=[IndicadorSaida(
+            nome=i.nome, area=str(i.area), valor=i.valor, unidade=i.unidade,
+            o_que_mede=i.o_que_mede, formula=i.formula, colunas=list(i.colunas),
+            detalhe=[DetalheSaida(rotulo=r, valor=v) for r, v in i.detalhe],
+        ) for i in relatorio.indicadores],
+        sugestoes=[SugestaoSaida(nome=s.nome, o_que_mede=s.o_que_mede, faltam=list(s.faltam))
+                   for s in relatorio.sugestoes],
+        total_alteracoes=len(alteracoes),
+        resumo_alteracoes=[MotivoSaida(motivo=m, quantidade=n)
+                           for m, n in Counter(a.motivo for a in alteracoes).most_common()],
+        alteracoes=[AlteracaoSaida(linha=a.linha, coluna=a.coluna, antes=_para_tela(a.antes),
+                                   depois=_para_tela(a.depois), motivo=a.motivo)
+                    for a in alteracoes[:LIMITE_DE_ALTERACOES_NA_TELA]],
+    )
+
+
+_TIPOS_DE_ARQUIVO = {
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "csv": "text/csv; charset=utf-8",
+}
+
+
+def _nome_seguro(nome: str) -> str:
+    """O nome vem do usuário e vai para um cabeçalho HTTP: aspas, ponto e vírgula ou
+    quebra de linha ali poderiam quebrar o cabeçalho. Fica só letra, número, - e _."""
+    base = re.sub(r"[^\w-]+", "_", Path(nome).stem).strip("_")
+    return base or "planilha"
+
+
+@app.post("/tratamento/download")
+async def tratamento_download(
+    arquivo: UploadFile, opcoes: OpcoesDoFormulario, conexao: Conexao,
+    formato: Annotated[Literal["xlsx", "csv"], Query()] = "xlsx",
+) -> Response:
+    """Devolve a planilha tratada. O site reenvia o arquivo em vez de pedir por um id:
+    como o banco reconhece o hash, nada é reprocessado e nenhum id fica exposto."""
+    feito = await _processar_upload(arquivo, opcoes, conexao)
+    conteudo = (exportar_excel if formato == "xlsx" else exportar_csv)(feito.tratamento)
+    nome = f"{_nome_seguro(arquivo.filename or '')}_tratado.{formato}"
+    return Response(content=conteudo, media_type=_TIPOS_DE_ARQUIVO[formato],
+                    headers={"Content-Disposition": f'attachment; filename="{nome}"'})
 
 
 # O site (HTML, CSS e JS) é servido pela própria API. Esta linha fica por ÚLTIMO:
