@@ -252,3 +252,38 @@ def test_nome_repetido_cita_a_outra_coluna_e_a_letra(bronze):
                  if p.codigo == "nome_repetido"}
     assert repetidos["Valor (R$)"] == "Mesmo nome da coluna 'Valor (R$)·' (coluna D)"
     assert repetidos["Valor (R$) "] == "Mesmo nome da coluna 'Valor (R$)' (coluna B)"
+
+
+# ---------- linha de TOTAL (issue #26) ----------
+
+def test_linha_de_total_e_apontada(bronze):
+    """A linha TOTAL entra na soma da coluna e dobra o resultado."""
+    dados = bronze(["Data", "Valor"],
+                   [["05/01/2026", 100.0], ["06/01/2026", 50.0], ["TOTAL", 150.0]])
+    p = problema(diagnosticar(dados), "linha_de_total")
+    assert p.linhas == (4,)
+    assert p.dimensao is Dimensao.UNICIDADE
+    assert p.gravidade is Gravidade.ALTA
+
+
+def test_reconhece_subtotal_soma_e_total_geral_em_qualquer_coluna(bronze):
+    dados = bronze(["Região", "Cliente", "Valor"], [
+        ["Sul", "Ana", 10.0],
+        ["Subtotal Sul", None, 10.0],
+        [None, "Soma", 10.0],
+        ["Total geral:", None, 20.0],
+    ])
+    assert problema(diagnosticar(dados), "linha_de_total").linhas == (3, 4, 5)
+
+
+def test_nome_que_so_contem_total_nao_e_linha_de_total(bronze):
+    dados = bronze(["Cliente", "Valor"],
+                   [["Totalmix Ltda", 10.0], ["Ana", 20.0], ["Bia", 30.0]])
+    assert "linha_de_total" not in codigos(diagnosticar(dados))
+
+
+def test_palavra_total_sem_numero_na_linha_nao_e_linha_de_total(bronze):
+    """Um cabeçalho de seção ('Total de clientes por região') não soma nada."""
+    dados = bronze(["Descrição", "Valor"],
+                   [["Total de clientes por região", None], ["Sul", 10.0], ["Norte", 20.0]])
+    assert "linha_de_total" not in codigos(diagnosticar(dados))
