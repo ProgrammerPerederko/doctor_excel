@@ -193,3 +193,32 @@ def test_erro_do_excel_nao_aparece_como_valor_nao_numerico(bronze):
     resultado = codigos(diagnosticar(dados))
     assert "erro_do_excel" in resultado
     assert "valor_nao_numerico" not in resultado
+
+
+# ---------- espaços sobrando (issue #7) ----------
+
+def test_espaco_no_comeco_ou_no_fim_aponta_coluna_e_linhas(bronze):
+    """'Ana ' e 'Ana' viram duas categorias diferentes numa tabela dinâmica."""
+    dados = bronze(["Cliente"], [["Ana"], ["Ana "], [" Bia"], ["Caio"]])
+    p = problema(diagnosticar(dados), "espaco_sobrando")
+    assert p.coluna == "Cliente"
+    assert p.linhas == (3, 4)
+    assert p.dimensao is Dimensao.CONSISTENCIA
+    assert p.gravidade is Gravidade.MEDIA
+
+
+def test_espaco_no_meio_do_texto_e_normal(bronze):
+    dados = bronze(["Cliente"], [["Ana Clara"], ["Bia Souza"], ["Caio"]])
+    assert "espaco_sobrando" not in codigos(diagnosticar(dados))
+
+
+def test_celula_so_com_espacos_e_vazio_disfarcado(bronze):
+    dados = bronze(["Cliente"], [["Ana"], ["   "], ["Bia"]])
+    resultado = codigos(diagnosticar(dados))
+    assert "vazio_disfarcado" in resultado
+    assert "espaco_sobrando" not in resultado
+
+
+def test_espaco_invisivel_do_excel_tambem_conta(bronze):
+    dados = bronze(["Cliente"], [["Ana\xa0"], ["Bia"], ["Caio"]])
+    assert problema(diagnosticar(dados), "espaco_sobrando").linhas == (2,)
