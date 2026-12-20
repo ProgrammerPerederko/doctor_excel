@@ -10,12 +10,13 @@ from datetime import datetime
 import pandas as pd
 import pytest
 
-from doctor_excel.ingestao import ler_planilha
+from doctor_excel.ingestao import ErroDeIngestao, ler_planilha
 from doctor_excel.persistencia import (
     carregar_bronze,
     carregar_problemas,
     carregar_tratamento,
     criar_banco,
+    processar,
     salvar_arquivo,
     salvar_problemas,
     salvar_tratamento,
@@ -94,3 +95,60 @@ def test_tratamento_volta_com_dados_tipos_e_alteracoes(conexao, planilha):
     pd.testing.assert_frame_equal(carregado.dados, resultado.dados)
     assert carregado.tipos == resultado.tipos
     assert carregado.alteracoes == resultado.alteracoes
+
+
+# ---------- idempotência (issue #13) ----------
+
+def _contagens(conexao):
+    tabelas = ["arquivos", "linhas_bronze", "problemas", "tratamentos",
+               "linhas_silver", "alteracoes"]
+    return {t: conexao.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tabelas}
+
+
+def test_enviar_o_mesmo_arquivo_duas_vezes_nao_duplica_nada(conexao):
+    primeiro = processar(conexao, CSV, "vendas.csv")
+    contagem = _contagens(conexao)
+    segundo = processar(conexao, CSV, "vendas.csv")
+
+    assert (segundo.arquivo_id, segundo.tratamento_id) == (
+        primeiro.arquivo_id, primeiro.tratamento_id)
+    assert not primeiro.reaproveitado and segundo.reaproveitado
+    assert _contagens(conexao) == contagem
+
+
+def test_mesmo_conteudo_com_outro_nome_e_o_mesmo_arquivo(conexao):
+    """Quem identifica o arquivo é o hash do conteúdo, não o nome."""
+    primeiro = processar(conexao, CSV, "vendas.csv")
+    copia = processar(conexao, CSV, "vendas (1).csv")
+    assert copia.arquivo_id == primeiro.arquivo_id
+
+
+def test_mesmo_arquivo_com_outras_opcoes_gera_outro_tratamento(conexao):
+    padrao = processar(conexao, CSV, "vendas.csv")
+    sem_duplicadas = processar(conexao, CSV, "vendas.csv",
+                               Opcoes(remover_linhas_duplicadas=False))
+    assert sem_duplicadas.arquivo_id == padrao.arquivo_id
+    assert sem_duplicadas.tratamento_id != padrao.tratamento_id
+    assert _contagens(conexao)["arquivos"] == 1
+
+
+def test_arquivo_diferente_e_processado_de_novo(conexao):
+    primeiro = processar(conexao, CSV, "vendas.csv")
+    outro = processar(conexao, CSV + b"07/01/2026;Caio;R$ 50,00\n", "vendas.csv")
+    assert outro.arquivo_id != primeiro.arquivo_id
+
+
+def test_processamento_devolve_diagnostico_e_tratamento(conexao):
+    resultado = processar(conexao, CSV, "vendas.csv")
+    assert "linha_duplicada" in [p.codigo for p in resultado.problemas]
+    assert len(resultado.tratamento.dados) == 2  # a cópia saiu
+    # na segunda vez, o que vem do banco é igual ao que foi calculado
+    de_novo = processar(conexao, CSV, "vendas.csv")
+    assert de_novo.problemas == resultado.problemas
+    pd.testing.assert_frame_equal(de_novo.tratamento.dados, resultado.tratamento.dados)
+
+
+def test_arquivo_invalido_nao_deixa_nada_salvo(conexao):
+    with pytest.raises(ErroDeIngestao):
+        processar(conexao, b"isso nao e um excel", "vendas.xlsx")
+    assert all(n == 0 for n in _contagens(conexao).values())
