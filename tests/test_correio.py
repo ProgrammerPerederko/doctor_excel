@@ -2,9 +2,9 @@
 import logging
 
 import pytest
-from doctor_excel.correio import Mensagem
 
 from doctor_excel import correio
+from doctor_excel.correio import Mensagem
 
 MENSAGEM = Mensagem(para="ana@exemplo.com", assunto="Confirme seu e-mail",
                     texto="Abra o link: http://127.0.0.1:8000/confirmar-email?token=abc")
