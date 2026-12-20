@@ -13,11 +13,12 @@ O Doctor Excel recebe a planilha, aponta cada problema e onde ele está, faz o t
 ## Roadmap
 - [x] Fase 0 — Fundação
 - [x] Fase 1 — Ingestão (bronze)
-- [x] Fase 2 — Qualidade de dados
+- [x] Fase 2 — Qualidade estrutural
+- [ ] Fase 2b — Qualidade de conteúdo *(em andamento: números em texto, vazios disfarçados e erros do Excel prontos)*
 - [ ] Fase 3 — Tratamento (silver)
 - [ ] Fase 4 — Persistência em SQLite
 - [ ] Fase 5 — Análises e KPIs (gold)
-- [ ] Fase 6 — API + site *(em andamento: rota de diagnóstico e página de upload prontas)*
+- [ ] Fase 6 — API + site *(em andamento: API e telas de envio e diagnóstico prontas; falta a tela de resultado)*
 - [ ] Fase 7 — Deploy na nuvem
 
 ## Segurança
