@@ -26,6 +26,15 @@ const TITULOS = {
   nome_repetido: "Nome de coluna repetido",
   coluna_duplicada: "Coluna duplicada",
   linha_duplicada: "Linhas repetidas",
+  linha_de_total: "Linha de total no meio dos dados",
+  numero_como_texto: "Número salvo como texto",
+  valor_nao_numerico: "Texto numa coluna de números",
+  vazio_disfarcado: "Vazio disfarçado",
+  erro_do_excel: "Erro de fórmula do Excel",
+  espaco_sobrando: "Espaço sobrando",
+  data_em_formato_diferente: "Data em formato diferente",
+  valor_nao_data: "Texto numa coluna de datas",
+  outlier: "Valor muito fora do padrão",
 };
 
 const $ = (seletor) => document.querySelector(seletor);
@@ -161,6 +170,14 @@ function elemento(tag, classe, texto) {
   return el;
 }
 
+// "Valor (R$) " e "Valor (R$)" parecem iguais na tela. Trocar os espaços das pontas
+// por "·" mostra a diferença (a mesma regra que a API usa nas descrições).
+function mostrarEspacos(texto) {
+  const inicio = texto.length - texto.trimStart().length;
+  const fim = texto.length - texto.trimEnd().length;
+  return "·".repeat(inicio) + texto.trim() + "·".repeat(fim);
+}
+
 function criarBadge(gravidade) {
   const g = GRAVIDADES.find((x) => x.chave === gravidade);
   const badge = elemento("span", `badge badge-${gravidade}`);
@@ -176,7 +193,7 @@ function criarCartao(p) {
   cartao.append(topo, elemento("h3", null, TITULOS[p.codigo] || p.codigo), elemento("p", "suave", p.descricao));
 
   const partes = [];
-  if (p.coluna) partes.push(p.coluna.trim() || `"${p.coluna}"`);
+  if (p.coluna) partes.push(mostrarEspacos(p.coluna));
   if (p.linhas.length) partes.push(`${p.linhas.length === 1 ? "linha" : "linhas"} ${p.linhas.join(", ")}`);
   if (partes.length) {
     const local = elemento("p", "problema-local mono");
