@@ -72,3 +72,24 @@ CREATE TABLE IF NOT EXISTS alteracoes (
     depois        TEXT,                 -- valor JSON
     motivo        TEXT    NOT NULL
 );
+
+-- ---------- contas (Fase 8) ----------
+
+-- A senha nunca é guardada: só o hash Argon2id, que já inclui o "sal" aleatório.
+-- COLLATE NOCASE: Ana@Exemplo.com e ana@exemplo.com são o mesmo e-mail.
+CREATE TABLE IF NOT EXISTS usuarios (
+    id          INTEGER PRIMARY KEY,
+    email       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+    senha_hash  TEXT    NOT NULL,
+    criado_em   TEXT    NOT NULL
+);
+
+-- O token da sessão só existe no cookie de quem entrou. Aqui fica o hash SHA-256
+-- dele: se o banco vazar, as sessões guardadas não servem para entrar.
+CREATE TABLE IF NOT EXISTS sessoes (
+    token_hash  TEXT    PRIMARY KEY,
+    usuario_id  INTEGER NOT NULL REFERENCES usuarios (id) ON DELETE CASCADE,
+    criada_em   TEXT    NOT NULL,
+    expira_em   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessoes_expira_em ON sessoes (expira_em);

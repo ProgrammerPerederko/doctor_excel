@@ -83,7 +83,8 @@ planilha ──► bronze ──────────► qualidade ──► 
 | `papeis.py` | o que cada coluna representa (data de entrega, frete, cliente...) |
 | `areas.py` | de que área é a planilha (logística, vendas) |
 | `indicadores.py` | camada gold: catálogo de KPIs por área e sugestões |
-| `api.py` + `web/` | API (FastAPI): `/diagnostico`, `/tratamento`, `/tratamento/download`; e o site |
+| `api.py` + `web/` | API (FastAPI): `/diagnostico`, `/tratamento`, `/tratamento/download`, `/contas`, `/sessao`; e o site |
+| `contas.py` | cadastro, login e sessão |
 
 ### Banco de dados
 O SQLite guarda cada etapa, com o script de criação versionado em [`src/doctor_excel/sql/schema.sql`](src/doctor_excel/sql/schema.sql):
@@ -192,6 +193,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - O **tratamento** (`/tratamento`) guarda o arquivo, a versão tratada e as alterações no SQLite, para não reprocessar o mesmo arquivo. **Tudo é apagado depois de 7 dias** (`DOCTOR_EXCEL_RETENCAO_DIAS`), e o site avisa isso antes do envio.
 - Cabeçalhos de segurança em toda resposta: `Content-Security-Policy` só com o próprio site (sem `unsafe-inline`), proteção contra clickjacking, `nosniff`, `no-referrer` e HSTS em https.
 - O site não carrega nada de fora: as fontes (IBM Plex, licença OFL) são servidas pelo próprio site, e o IP de quem visita não vai para o Google.
+- **Contas (opcionais):** a senha é guardada só como hash Argon2id; a sessão vive num cookie `HttpOnly`, `SameSite=Lax` e `Secure` em https, e o banco guarda só o hash do token. O login não revela quais e-mails têm conta (mesma mensagem e mesmo tempo de resposta) e bloqueia o e-mail por 15 minutos depois de 5 senhas erradas. Envios vindos de outro site são recusados (CSRF).
 - Cada IP pode fazer até 20 envios por minuto; acima disso, a resposta é 429 com `Retry-After`.
 - A API não expõe ids do banco: o download reenvia o arquivo em vez de pedir por um número, para ninguém baixar a planilha de outra pessoa trocando o número no endereço (IDOR).
 - Uploads acima de 10 MB são recusados: pelo cabeçalho `Content-Length`, quando ele existe, e contando os bytes à medida que chegam, quando falta (envio "chunked") ou mente.
