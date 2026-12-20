@@ -34,6 +34,7 @@ class Papel(StrEnum):
     FRETE = "frete"
     PESO = "peso"
     QUANTIDADE = "quantidade"
+    QUANTIDADE_ENTREGUE = "quantidade entregue"
     PRECO_UNITARIO = "preço unitário"
     # identificadores
     PEDIDO = "pedido"
@@ -76,6 +77,8 @@ _REGRAS = (
     _r(Papel.FRETE, N, r"\bfrete"),
     _r(Papel.PRECO_UNITARIO, N, r"\bunitari|\b(preco|valor|vlr|vl) unit"),
     _r(Papel.PESO, N, r"\b(peso|kg|kilos?|quilos?|tonelad)"),
+    _r(Papel.QUANTIDADE_ENTREGUE, N,
+       r"\b(qtd|qtde|quant\w*) (entregue|atendid|recebid|faturad)"),
     _r(Papel.QUANTIDADE, N, r"\b(qtd|qtde|quant|volumes?|unidades|itens)"),
     _r(Papel.VALOR, N, r"\b(valor|vlr|vl|total|montante|preco|r)\b|\b(faturament|receita)"),
     _r(Papel.PEDIDO, N_OU_T, r"\b(pedido|ordem|order|po)\b", exceto=_NOME_DE_DATA),

@@ -47,7 +47,18 @@ Toda alteração fica registrada com a linha original, a coluna, o valor antigo,
 ### 4. Exporta com segurança
 Gera um `.xlsx` com as abas **Dados tratados** e **Alterações**, ou um CSV no padrão do Excel brasileiro. Textos que começam com `=`, `+`, `-` ou `@` nunca são executados como fórmula ao abrir o arquivo.
 
-### 5. Site para enviar a planilha
+### 5. Entende de que área é a planilha e calcula os KPIs dela (gold)
+O diferencial do Doctor Excel: em vez de só somar colunas, ele reconhece **o que cada coluna representa** ("Dt Entrega" é a data de entrega, "Vlr Frete" é o frete), descobre **de que área é a planilha** e entrega os indicadores daquela área. Cada KPI explica o que mede e como foi calculado.
+
+**Logística:** OTD (entregas no prazo), OTIF (no prazo e completo), entregas atrasadas e atraso médio, entregas pendentes, lead time, frete total, frete sobre faturamento, custo de frete por kg, OTD por transportadora e por região, e peso e entregas por transportadora.
+
+**Vendas:** faturamento, pedidos, ticket médio, clientes atendidos, preço médio por unidade, faturamento por mês, rankings por produto, cliente, região e vendedor, e curva ABC de produtos.
+
+**"Daria para medir se...":** ele também mostra os KPIs que a planilha *quase* permite calcular e quais colunas faltam, por exemplo: "com as colunas *quantidade* e *quantidade entregue*, daria para medir o OTIF".
+
+Planilhas que não são de nenhuma dessas áreas recebem os KPIs gerais: registros, total, média, evolução por mês e ranking por categoria.
+
+### 6. Site para enviar a planilha
 Tela de envio (arrastar e soltar), diagnóstico agrupado por gravidade e estados de carregando e de erro.
 
 ## Como funciona
@@ -55,7 +66,7 @@ O projeto segue a **arquitetura medalhão**, comum em engenharia de dados:
 
 ```
 planilha ──► bronze ──────────► qualidade ──► silver ──────────► gold
-             (como veio)        (diagnóstico)  (tratada + registro)  (KPIs, em breve)
+             (como veio)        (diagnóstico)  (tratada + registro)  (KPIs da área)
 ```
 
 | Módulo | Papel |
@@ -66,6 +77,9 @@ planilha ──► bronze ──────────► qualidade ──► 
 | `tratamento.py` | camada silver e registro de alterações |
 | `exportacao.py` | Excel e CSV tratados, sem injeção de fórmula |
 | `persistencia.py` + `sql/schema.sql` | banco SQLite com as camadas, o diagnóstico e as alterações |
+| `papeis.py` | o que cada coluna representa (data de entrega, frete, cliente...) |
+| `areas.py` | de que área é a planilha (logística, vendas) |
+| `indicadores.py` | camada gold: catálogo de KPIs por área e sugestões |
 | `api.py` + `web/` | API (FastAPI) e site |
 
 ### Banco de dados
@@ -94,7 +108,8 @@ uvicorn doctor_excel.api:app --reload   # site em http://127.0.0.1:8000
 
 Para testar com uma planilha cheia de defeitos colocados de propósito:
 ```bash
-python exemplos/gerar_vendas_zuadas.py   # gera exemplos/vendas_zuadas.xlsx
+python exemplos/gerar_vendas_zuadas.py    # planilha de vendas
+python exemplos/gerar_entregas_zuadas.py  # controle de entregas (logística)
 ```
 
 Usando direto no Python:
@@ -103,6 +118,7 @@ from doctor_excel.ingestao import ler_arquivo
 from doctor_excel.qualidade import diagnosticar
 from doctor_excel.tratamento import Opcoes, tratar
 from doctor_excel.exportacao import exportar_excel
+from doctor_excel.indicadores import gerar_relatorio
 
 planilha = ler_arquivo("exemplos/vendas_zuadas.xlsx")
 for problema in diagnosticar(planilha.dados):
@@ -110,6 +126,13 @@ for problema in diagnosticar(planilha.dados):
 
 resultado = tratar(planilha.dados, Opcoes(limpar_outliers=False))
 open("vendas_tratadas.xlsx", "wb").write(exportar_excel(resultado))
+
+relatorio = gerar_relatorio(resultado)
+print(relatorio.area.area, relatorio.area.confianca)
+for kpi in relatorio.indicadores:
+    print(kpi.nome, kpi.valor, kpi.unidade, "-", kpi.formula)
+for sugestao in relatorio.sugestoes:
+    print("Daria para medir", sugestao.nome, "com:", ", ".join(sugestao.faltam))
 ```
 
 ## Como o diagnóstico classifica os problemas
@@ -130,7 +153,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - [x] Fase 2b — Qualidade de conteúdo
 - [x] Fase 3 — Tratamento (silver)
 - [x] Fase 4 — Persistência em SQLite
-- [ ] Fase 5 — Análises e KPIs (gold)
+- [x] Fase 5 — Análises e KPIs (gold): logística e vendas *(próximas áreas: financeiro, estoque e compras, RH)*
 - [ ] Fase 6 — API + site *(em andamento: falta a tela de resultado, com o download da planilha tratada)*
 - [ ] Fase 7 — Deploy na nuvem
 

@@ -32,6 +32,7 @@ _PERFIS: dict[Area, dict[Papel, int]] = {
     Area.LOGISTICA: {
         Papel.DATA_PREVISTA: 3, Papel.DATA_ENTREGA: 3, Papel.FRETE: 3,
         Papel.TRANSPORTADORA: 3, Papel.DATA_EXPEDICAO: 2, Papel.PESO: 2,
+        Papel.QUANTIDADE_ENTREGUE: 2,
         Papel.NOTA_FISCAL: 1, Papel.REGIAO: 1,
     },
     Area.VENDAS: {
