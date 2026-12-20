@@ -2,8 +2,9 @@
 from datetime import datetime
 
 import pandas as pd
+import pytest
 
-from doctor_excel.tratamento import TipoColuna, converter_tipos
+from doctor_excel.tratamento import Opcoes, TipoColuna, converter_tipos, tratar
 
 
 def test_converte_numeros_no_padrao_brasileiro(bronze):
