@@ -79,11 +79,11 @@ def test_email_inexistente_tambem_calcula_um_hash(conexao, monkeypatch):
     """Sem isso, a resposta para um e-mail que não existe viria mais rápido, e pelo
     tempo daria para descobrir quais e-mails têm conta."""
     chamadas = []
-    original = contas._HASHER.verify
-    monkeypatch.setattr(contas._HASHER, "verify",
+    original = contas._conferir
+    monkeypatch.setattr(contas, "_conferir",
                         lambda h, s: chamadas.append(h) or original(h, s))
     assert autenticar(conexao, "ninguem@exemplo.com", SENHA) is None
-    assert len(chamadas) == 1
+    assert chamadas == [contas._HASH_FALSO]
 
 
 # ---------- sessão ----------
