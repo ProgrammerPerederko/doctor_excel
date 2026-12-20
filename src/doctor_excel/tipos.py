@@ -20,10 +20,18 @@ _MILHAR_COM_PONTO = re.compile(r"^\d{1,3}(\.\d{3})+$")    # 1.234 / 2.500.000
 _MILHAR_COM_VIRGULA = re.compile(r"^\d{1,3}(,\d{3})+$")   # 1,234 / 2,500,000
 _NUMERO_FINAL = re.compile(r"^\d+(\.\d+)?$")
 
-_FORMATOS_DE_DATA = (
-    "%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y", "%Y-%m-%d",
-    "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S",
-)
+# Formato do strptime -> nome que o usuário reconhece. A ordem importa: "%d/%m/%y"
+# vem antes de "%d/%m/%Y", senão "5/1/26" seria lido como o ano 26 depois de Cristo.
+_FORMATOS_DE_DATA = {
+    "%d/%m/%y": "DD/MM/AA",
+    "%d/%m/%Y": "DD/MM/AAAA",
+    "%d-%m-%Y": "DD-MM-AAAA",
+    "%d.%m.%Y": "DD.MM.AAAA",
+    "%Y-%m-%d": "AAAA-MM-DD",
+    "%d/%m/%Y %H:%M": "DD/MM/AAAA HH:MM",
+    "%d/%m/%Y %H:%M:%S": "DD/MM/AAAA HH:MM:SS",
+    "%Y-%m-%d %H:%M:%S": "AAAA-MM-DD HH:MM:SS",
+}
 
 
 def interpretar_numero(texto: str) -> float | None:
@@ -73,20 +81,25 @@ def _normalizar_separadores(texto: str) -> str | None:
     return texto
 
 
-def parece_data(texto: str) -> bool:
-    """True se o texto é uma data válida num dos formatos comuns no Brasil.
+def formato_da_data(texto: str) -> str | None:
+    """Devolve o formato da data ("DD/MM/AAAA") ou None se o texto não for data.
 
     Usa datetime.strptime em vez de só uma expressão regular para recusar
     datas impossíveis, como 32/01/2026 ou mês 13.
     """
     limpo = texto.strip()
-    for formato in _FORMATOS_DE_DATA:
+    for formato, nome in _FORMATOS_DE_DATA.items():
         try:
             datetime.strptime(limpo, formato)
         except ValueError:
             continue
-        return True
-    return False
+        return nome
+    return None
+
+
+def parece_data(texto: str) -> bool:
+    """True se o texto é uma data válida num dos formatos comuns no Brasil."""
+    return formato_da_data(texto) is not None
 
 
 def parece_valor(texto: str) -> bool:

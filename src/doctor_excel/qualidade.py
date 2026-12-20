@@ -14,12 +14,13 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 
 import pandas as pd
 
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PREFIXO_COLUNA_SEM_NOME
-from doctor_excel.tipos import interpretar_numero
+from doctor_excel.tipos import formato_da_data, interpretar_numero
 
 
 class Dimensao(StrEnum):
@@ -142,10 +143,14 @@ def _e_erro_do_excel(valor: object) -> bool:
     return isinstance(valor, str) and valor.strip().upper() in ERROS_DO_EXCEL
 
 
+def _e_palavra_de_total(valor: object) -> bool:
+    return isinstance(valor, str) and bool(_PALAVRA_DE_TOTAL.match(valor))
+
+
 def _tem_verificacao_propria(valor: object) -> bool:
-    """Vazios disfarçados e erros do Excel são apontados pelas suas próprias
-    verificações, então as verificações de coluna numérica os ignoram."""
-    return _e_vazio_disfarcado(valor) or _e_erro_do_excel(valor)
+    """Vazios disfarçados, erros do Excel e palavras de total são apontados pelas
+    suas próprias verificações, então as verificações de tipo de coluna os ignoram."""
+    return _e_vazio_disfarcado(valor) or _e_erro_do_excel(valor) or _e_palavra_de_total(valor)
 
 
 def _exemplos(valores: pd.Series) -> str:
@@ -394,8 +399,7 @@ class LinhasDeTotal(Verificacao):
 
     def verificar(self, dados):
         so_dados = _so_dados(dados)
-        tem_palavra = so_dados.map(
-            lambda v: isinstance(v, str) and bool(_PALAVRA_DE_TOTAL.match(v))).any(axis=1)
+        tem_palavra = so_dados.map(_e_palavra_de_total).any(axis=1)
         tem_numero = so_dados.map(
             lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v)).any(axis=1)
         mascara = tem_palavra & tem_numero
@@ -408,11 +412,61 @@ class LinhasDeTotal(Verificacao):
             Dimensao.UNICIDADE, Gravidade.ALTA, linhas=_linhas_origem(dados, mascara))]
 
 
+DATA_DO_EXCEL = "data do Excel"
+
+
+def _formato(valor: object) -> str | None:
+    """Formato de uma data: data de verdade do Excel, texto em algum formato, ou None."""
+    if isinstance(valor, date):  # datetime e pd.Timestamp herdam de date
+        return DATA_DO_EXCEL
+    if isinstance(valor, str):
+        return formato_da_data(valor)
+    return None
+
+
+class DatasEmFormatosDiferentes(Verificacao):
+    """A mesma coluna com 05/01/2026, 2026-01-05 e 03.03.2026.
+
+    O formato que mais aparece é o principal. Numa planilha do Excel ele costuma
+    ser a data de verdade; as datas digitadas como texto ficam fora dele. Gera
+    dois problemas diferentes: data em outro formato (consistência) e valor que
+    nem é data (validade).
+    """
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            formatos = serie.map(_formato)
+            considerados = serie.notna() & ~serie.map(_tem_verificacao_propria)
+            if considerados.sum() < MINIMO_DE_VALORES:
+                continue
+            if formatos[considerados].notna().mean() < PROPORCAO_COLUNA_NUMERICA:
+                continue  # não é uma coluna de datas
+            principal = formatos[considerados].mode().iloc[0]
+            fora_do_formato = formatos.notna() & (formatos != principal)
+            nao_e_data = considerados & formatos.isna()
+            if fora_do_formato.any():
+                problemas.append(Problema(
+                    "data_em_formato_diferente",
+                    f"{fora_do_formato.sum()} data(s) fora do formato principal da coluna "
+                    f"({principal}) (ex.: {_exemplos(serie[fora_do_formato])})",
+                    Dimensao.CONSISTENCIA, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, fora_do_formato)))
+            if nao_e_data.any():
+                problemas.append(Problema(
+                    "valor_nao_data",
+                    f"{nao_e_data.sum()} valor(es) que não são data numa coluna de datas "
+                    f"(ex.: {_exemplos(serie[nao_e_data])})",
+                    Dimensao.VALIDADE, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, nao_e_data)))
+        return problemas
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
-    ErrosDoExcel(), EspacosSobrando(), LinhasDeTotal(),
+    ErrosDoExcel(), EspacosSobrando(), LinhasDeTotal(), DatasEmFormatosDiferentes(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
