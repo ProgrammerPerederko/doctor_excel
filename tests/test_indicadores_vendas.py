@@ -77,7 +77,8 @@ def test_kpi_geral_repetido_da_lugar_ao_da_area(kpis):
 
 
 def test_planilha_de_logistica_nao_mostra_kpis_de_vendas(bronze):
-    from tests.test_indicadores_logistica import COLUNAS as LOG, LINHAS as LOG_LINHAS
+    from tests.test_indicadores_logistica import COLUNAS as LOG
+    from tests.test_indicadores_logistica import LINHAS as LOG_LINHAS
     nomes = {i.nome for i in gerar_relatorio(tratar(bronze(LOG, LOG_LINHAS))).indicadores}
     assert "Ticket médio" not in nomes
     assert "OTD (entregas no prazo)" in nomes
