@@ -84,6 +84,8 @@ main { max-width: 1200px; margin: 0 auto; padding: var(--espaco-48) var(--espaco
 .zona-titulo { font-size: 20px; line-height: 28px; font-weight: 600; }
 .zona-detalhe { color: var(--cor-texto-suave); font-size: 13px; }
 
+.aviso { max-width: 600px; text-align: center; }
+
 /* ---------- botões ---------- */
 .botao { display: inline-flex; align-items: center; justify-content: center; gap: var(--espaco-8);
   padding: var(--espaco-12) 20px; border-radius: var(--raio-md); font: 500 15px/24px var(--fonte);

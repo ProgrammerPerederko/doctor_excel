@@ -468,8 +468,20 @@ function criarCartao(p) {
   return cartao;
 }
 
+// ---------- privacidade ----------
+// O prazo vem da API, para o aviso nunca contradizer a configuração do servidor.
+async function mostrarPrazoDeRetencao() {
+  try {
+    const { retencao_dias: dias } = await (await fetch("/privacidade")).json();
+    if (Number.isInteger(dias)) $("#dias-retencao").textContent = String(dias);
+  } catch {
+    // sem a API, fica o padrão escrito no HTML
+  }
+}
+
 // ---------- eventos ----------
 function iniciar() {
+  mostrarPrazoDeRetencao();
   const zona = $("#zona");
   const input = $("#arquivo");
   input.addEventListener("change", () => input.files[0] && enviar(input.files[0]));

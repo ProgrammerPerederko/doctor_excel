@@ -12,6 +12,7 @@ import pytest
 
 from doctor_excel.ingestao import ErroDeIngestao, ler_planilha
 from doctor_excel.persistencia import (
+    apagar_antigos,
     carregar_bronze,
     carregar_problemas,
     carregar_tratamento,
@@ -152,3 +153,45 @@ def test_arquivo_invalido_nao_deixa_nada_salvo(conexao):
     with pytest.raises(ErroDeIngestao):
         processar(conexao, b"isso nao e um excel", "vendas.xlsx")
     assert all(n == 0 for n in _contagens(conexao).values())
+
+
+# ---------- retenção dos dados (issue #68) ----------
+
+def _envelhecer(conexao, arquivo_id, dias):
+    """Faz de conta que o arquivo foi enviado `dias` atrás."""
+    from datetime import UTC, timedelta
+
+    quando = datetime.now(UTC) - timedelta(days=dias)
+    conexao.execute("UPDATE arquivos SET ingerido_em = ? WHERE id = ?",
+                    (quando.isoformat(), arquivo_id))
+
+
+def test_apaga_o_que_passou_do_prazo_com_tudo_que_veio_dele(conexao):
+    antigo = processar(conexao, CSV, "antigo.csv")
+    recente = processar(conexao, CSV + b"08/01/2026;Duda;R$ 10,00\n", "recente.csv")
+    _envelhecer(conexao, antigo.arquivo_id, dias=8)
+
+    assert apagar_antigos(conexao, dias=7) == 1
+    restantes = [i for (i,) in conexao.execute("SELECT id FROM arquivos")]
+    assert restantes == [recente.arquivo_id]
+    # o ON DELETE CASCADE leva junto bronze, diagnóstico, silver e alterações
+    for tabela in ("linhas_bronze", "problemas", "tratamentos"):
+        (sobrou,) = conexao.execute(
+            f"SELECT COUNT(*) FROM {tabela} WHERE arquivo_id = ?", (antigo.arquivo_id,)).fetchone()
+        assert sobrou == 0
+    (silver,) = conexao.execute(
+        "SELECT COUNT(*) FROM linhas_silver WHERE tratamento_id = ?",
+        (antigo.tratamento_id,)).fetchone()
+    assert silver == 0
+
+
+def test_o_que_esta_dentro_do_prazo_fica(conexao):
+    feito = processar(conexao, CSV, "vendas.csv")
+    _envelhecer(conexao, feito.arquivo_id, dias=6)
+    assert apagar_antigos(conexao, dias=7) == 0
+
+
+def test_busca_por_data_usa_indice(conexao):
+    plano = " ".join(str(linha) for linha in conexao.execute(
+        "EXPLAIN QUERY PLAN DELETE FROM arquivos WHERE ingerido_em < ?", ("x",)))
+    assert "idx_arquivos_ingerido_em" in plano

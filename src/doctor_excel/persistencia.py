@@ -15,7 +15,7 @@ import json
 import math
 import sqlite3
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from importlib.resources import files
 
 import pandas as pd
@@ -73,6 +73,20 @@ def criar_banco(conexao: sqlite3.Connection) -> None:
     """Cria as tabelas, se ainda não existirem. Pode ser chamado mais de uma vez."""
     conexao.executescript(files("doctor_excel").joinpath("sql/schema.sql").read_text("utf-8"))
     conexao.execute("PRAGMA foreign_keys = ON")
+
+
+def apagar_antigos(conexao: sqlite3.Connection, dias: int) -> int:
+    """Apaga os arquivos enviados há mais de `dias` dias. Devolve quantos apagou.
+
+    O ON DELETE CASCADE do schema leva junto tudo o que veio de cada arquivo: bronze,
+    diagnóstico, tratamentos, silver e alterações. A data é gravada sempre em UTC e no
+    mesmo formato ISO, então comparar como texto dá a mesma ordem que comparar datas
+    (e ainda usa o índice).
+    """
+    limite = (datetime.now(UTC) - timedelta(days=dias)).isoformat()
+    with conexao:
+        cursor = conexao.execute("DELETE FROM arquivos WHERE ingerido_em < ?", (limite,))
+    return cursor.rowcount
 
 
 def salvar_arquivo(conexao: sqlite3.Connection, planilha: PlanilhaBruta) -> int:

@@ -178,3 +178,22 @@ def test_resposta_nao_revela_se_o_arquivo_ja_tinha_sido_enviado(cliente):
     assert "reaproveitado" not in primeira
     assert primeira == segunda
 
+
+
+# ---------- retenção (issue #68) ----------
+
+def test_cada_conexao_apaga_o_que_passou_do_prazo(cliente, banco):
+    from datetime import UTC, datetime, timedelta
+
+    tratar(cliente)
+    with sqlite3.connect(banco) as con:
+        velho = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        con.execute("UPDATE arquivos SET ingerido_em = ?", (velho,))
+    tratar(cliente, conteudo=CSV + b"4;04/02/2026;Duda;Fita;1;R$ 5,00\n")
+    with sqlite3.connect(banco) as con:
+        assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 1
+
+
+def test_site_informa_o_prazo_de_retencao(cliente):
+    assert cliente.get("/privacidade").json() == {"retencao_dias": 7}
+    assert 'id="aviso-retencao"' in cliente.get("/").text
