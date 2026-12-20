@@ -7,9 +7,9 @@ dizer de onde veio.
 O relatório junta:
 - os KPIs gerais, que valem para qualquer planilha (registros, total,
   média, evolução por mês, ranking por categoria);
-- os KPIs de cada área (logística, vendas), vindos de um catálogo. Cada
-  KPI do catálogo declara as colunas de que precisa (por papel) e só é
-  calculado se a planilha tiver todas. Os da área identificada vêm primeiro.
+- os KPIs da área identificada (logística, vendas), vindos de um catálogo.
+  Cada KPI do catálogo declara as colunas de que precisa (por papel) e só
+  é calculado se a planilha tiver todas.
 """
 from __future__ import annotations
 
@@ -182,9 +182,12 @@ class DefinicaoKpi:
     formula: str
     precisa: tuple[tuple[Papel, ...], ...]
     calcular: Callable[..., Calculo | None]
+    exceto_se: tuple[Papel, ...] = ()  # não calcula se a planilha tiver uma destas colunas
 
 
 def _colunas_para(contexto: Contexto, definicao: DefinicaoKpi) -> list[str] | None:
+    if any(contexto.coluna(papel) for papel in definicao.exceto_se):
+        return None
     colunas = []
     for grupo in definicao.precisa:
         coluna = next((c for papel in grupo if (c := contexto.coluna(papel))), None)
@@ -261,8 +264,8 @@ def _otd_por(d, prevista, entrega, grupo):
     return Calculo(None, "%", _ranking(no_prazo.groupby(feitas[grupo]).mean()))
 
 
-def _soma_por(d, numero, grupo):
-    return Calculo(None, "kg", _ranking(d[numero].groupby(d[grupo]).sum()))
+def _peso_por(d, peso, grupo):
+    return Calculo(None, "kg", _ranking(d[peso].groupby(d[grupo]).sum()))
 
 
 def _contagem_por(d, grupo):
@@ -325,19 +328,122 @@ CATALOGO: list[DefinicaoKpi] = [
         (*_PREVISTA_E_ENTREGA, (P.REGIAO,)), _otd_por),
     DefinicaoKpi(
         "Peso por {grupo}", L, "Quanto peso cada transportadora levou.",
-        "soma do peso por transportadora", ((P.PESO,), (P.TRANSPORTADORA,)), _soma_por),
+        "soma do peso por transportadora", ((P.PESO,), (P.TRANSPORTADORA,)), _peso_por),
     DefinicaoKpi(
         "Entregas por {grupo}", L, "Quantas entregas ficaram com cada transportadora.",
         "contagem de linhas por transportadora", ((P.TRANSPORTADORA,),), _contagem_por),
 ]
 
 
-def kpis_das_areas(contexto: Contexto, area: AreaIdentificada | None) -> list[Indicador]:
-    """Calcula todo KPI do catálogo cujas colunas existem; os da área identificada primeiro."""
-    primeiro = area.area if area else None
-    definicoes = sorted(CATALOGO, key=lambda d: d.area is not primeiro)  # sort estável
+# --- vendas ---
+
+_LIMITE_A, _LIMITE_B = 80, 95  # curva ABC: % acumulado do faturamento
+
+
+def _faturamento(d, valor):
+    return Calculo(_arredondar(d[valor].sum()), "R$")
+
+
+def _pedidos(d, pedido):
+    return Calculo(int(d[pedido].nunique()), "pedidos")
+
+
+def _ticket_por_pedido(d, valor, pedido):
+    pedidos = d[pedido].nunique()
+    return Calculo(_arredondar(d[valor].sum() / pedidos), "R$") if pedidos else None
+
+
+def _ticket_por_venda(d, valor):
+    return Calculo(_arredondar(d[valor].mean()), "R$")
+
+
+def _clientes(d, cliente):
+    return Calculo(int(d[cliente].nunique()), "clientes")
+
+
+def _preco_medio(d, valor, quantidade):
+    total = d[quantidade].sum()
+    return Calculo(_arredondar(d[valor].sum() / total), "R$") if total else None
+
+
+def _faturamento_por_mes(d, valor, data):
+    por_mes = d[valor].groupby(d[data].dt.to_period("M")).sum().sort_index()
+    return Calculo(None, "R$", tuple((m.strftime("%m/%Y"), _arredondar(v))
+                                     for m, v in por_mes.items()))
+
+
+def _faturamento_por(d, valor, grupo):
+    return Calculo(None, "R$", _ranking(d[valor].groupby(d[grupo]).sum()))
+
+
+def _curva_abc(d, valor, produto):
+    por_produto = d[valor].groupby(d[produto]).sum().sort_values(ascending=False, kind="stable")
+    total = por_produto.sum()
+    if not total:
+        return None
+    # a classe vem do % acumulado ANTES do produto: o produto que cruza os 80% ainda é A
+    antes = (por_produto.cumsum() - por_produto) / total * 100
+    classes = antes.map(lambda p: "A" if p < _LIMITE_A else "B" if p < _LIMITE_B else "C")
+    contagem = classes.value_counts()
+    return Calculo(int(contagem.get("A", 0)), "produtos", (
+        (f"A (até {_LIMITE_A}% do faturamento)", int(contagem.get("A", 0))),
+        (f"B (de {_LIMITE_A}% a {_LIMITE_B}%)", int(contagem.get("B", 0))),
+        (f"C (últimos {100 - _LIMITE_B}%)", int(contagem.get("C", 0)))))
+
+
+V = Area.VENDAS
+_DATA_DA_VENDA = (P.DATA_PEDIDO, P.DATA_EXPEDICAO, P.DATA)
+
+CATALOGO += [
+    DefinicaoKpi("Faturamento", V, "Quanto foi vendido no período.",
+                 "soma do valor", ((P.VALOR,),), _faturamento),
+    DefinicaoKpi("Pedidos", V,
+                 "Quantos pedidos diferentes houve (um pedido com vários itens conta uma vez).",
+                 "contagem de números de pedido diferentes", ((P.PEDIDO,),), _pedidos),
+    DefinicaoKpi("Ticket médio", V,
+                 "Quanto vale, em média, cada pedido. Subir o ticket é vender mais para "
+                 "quem já compra.",
+                 "faturamento ÷ número de pedidos", ((P.VALOR,), (P.PEDIDO,)),
+                 _ticket_por_pedido),
+    DefinicaoKpi("Ticket médio", V,
+                 "Quanto vale, em média, cada venda. Sem o número do pedido, cada linha "
+                 "conta como uma venda.",
+                 "faturamento ÷ número de linhas", ((P.VALOR,),), _ticket_por_venda,
+                 exceto_se=(P.PEDIDO,)),
+    DefinicaoKpi("Clientes atendidos", V, "Quantos clientes diferentes compraram.",
+                 "contagem de clientes diferentes", ((P.CLIENTE,),), _clientes),
+    DefinicaoKpi("Preço médio por unidade", V,
+                 "Quanto, em média, cada unidade vendida rendeu.",
+                 "faturamento ÷ quantidade vendida", ((P.VALOR,), (P.QUANTIDADE,)),
+                 _preco_medio),
+    DefinicaoKpi("Faturamento por mês", V,
+                 "Como as vendas evoluem mês a mês: mostra crescimento, queda e sazonalidade.",
+                 "soma do valor agrupada pelo mês da venda", ((P.VALOR,), _DATA_DA_VENDA),
+                 _faturamento_por_mes),
+    DefinicaoKpi("Faturamento por {grupo}", V,
+                 "Os produtos que mais vendem, do maior para o menor.",
+                 "soma do valor por produto", ((P.VALOR,), (P.PRODUTO,)), _faturamento_por),
+    DefinicaoKpi("Faturamento por {grupo}", V,
+                 "Os clientes que mais compram. Ajuda a ver a dependência de poucos clientes.",
+                 "soma do valor por cliente", ((P.VALOR,), (P.CLIENTE,)), _faturamento_por),
+    DefinicaoKpi("Faturamento por {grupo}", V, "As regiões que mais vendem.",
+                 "soma do valor por região", ((P.VALOR,), (P.REGIAO,)), _faturamento_por),
+    DefinicaoKpi("Faturamento por {grupo}", V, "Quanto cada vendedor vendeu.",
+                 "soma do valor por vendedor", ((P.VALOR,), (P.VENDEDOR,)), _faturamento_por),
+    DefinicaoKpi("Curva ABC de produtos", V,
+                 "Quantos produtos fazem 80% do faturamento (classe A). Normalmente são "
+                 "poucos: são os que não podem faltar no estoque.",
+                 "produtos em ordem de faturamento; classe pelo % acumulado: A até 80%, "
+                 "B até 95%, C o resto", ((P.VALOR,), (P.PRODUTO,)), _curva_abc),
+]
+
+
+def kpis_da_area(contexto: Contexto, area: AreaIdentificada | None) -> list[Indicador]:
+    """Calcula os KPIs do catálogo da área identificada cujas colunas existem."""
+    if area is None:
+        return []
     indicadores = []
-    for definicao in definicoes:
+    for definicao in (d for d in CATALOGO if d.area is area.area):
         colunas = _colunas_para(contexto, definicao)
         if colunas is None:
             continue
@@ -351,11 +457,23 @@ def kpis_das_areas(contexto: Contexto, area: AreaIdentificada | None) -> list[In
     return indicadores
 
 
+def _chave(indicador: Indicador) -> tuple:
+    """Dois indicadores com as mesmas colunas e o mesmo formato mostram a mesma coisa."""
+    return frozenset(indicador.colunas), bool(indicador.detalhe)
+
+
 def gerar_relatorio(resultado: ResultadoTratamento) -> Relatorio:
     contexto = Contexto(resultado)
     area = identificar_area(contexto.papeis)
     return Relatorio(
         area=area,
         papeis=contexto.papeis,
-        indicadores=kpis_gerais(contexto) + kpis_das_areas(contexto, area),
+        indicadores=_sem_repeticao(kpis_gerais(contexto), kpis_da_area(contexto, area)),
     )
+
+
+def _sem_repeticao(gerais: list[Indicador], da_area: list[Indicador]) -> list[Indicador]:
+    """Se um KPI da área cobre o mesmo que um geral ("Faturamento" e "Total de Valor"),
+    fica só o da área, que tem o nome do negócio."""
+    cobertos = {_chave(i) for i in da_area}
+    return [i for i in gerais if not i.colunas or _chave(i) not in cobertos] + da_area
