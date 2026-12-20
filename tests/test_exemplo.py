@@ -44,3 +44,4 @@ def test_aponta_cada_defeito_colocado_de_proposito(diagnostico):
     assert linhas_do(problemas, "linha_vazia") == [30, 55]
     assert linhas_do(problemas, "data_em_formato_diferente") == [8, 13, 17]
     assert linhas_do(problemas, "valor_nao_data") == [24]
+    assert linhas_do(problemas, "outlier") == [26]

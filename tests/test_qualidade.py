@@ -327,3 +327,44 @@ def test_valor_que_nao_e_data_numa_coluna_de_datas(bronze):
 def test_coluna_com_um_formato_so_nao_tem_problema(bronze):
     dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["07/01/2026"]])
     assert diagnosticar(dados) == []
+
+
+# ---------- outliers com IQR (issue #8) ----------
+
+def _vendas(*extras):
+    """12 valores "normais" entre 90 e 145, mais os extras no fim."""
+    normais = [[v] for v in (100.0, 120.0, 95.0, 110.0, 130.0, 105.0,
+                             90.0, 115.0, 125.0, 140.0, 98.0, 145.0)]
+    return normais + [[v] for v in extras]
+
+
+def test_valor_muito_fora_do_padrao_e_outlier(bronze):
+    dados = bronze(["Valor"], _vendas(999999.0))
+    p = problema(diagnosticar(dados), "outlier")
+    assert p.coluna == "Valor"
+    assert p.linhas == (14,)
+    assert p.dimensao is Dimensao.ACURACIA
+    assert p.gravidade is Gravidade.BAIXA  # pode ser uma venda grande de verdade
+    assert "999999" in p.descricao
+
+
+def test_variacao_normal_nao_e_outlier(bronze):
+    dados = bronze(["Valor"], _vendas(160.0, 80.0))
+    assert "outlier" not in codigos(diagnosticar(dados))
+
+
+def test_poucos_valores_nao_bastam_para_falar_em_outlier(bronze):
+    dados = bronze(["Valor"], [[100.0], [110.0], [105.0], [999999.0]])
+    assert "outlier" not in codigos(diagnosticar(dados))
+
+
+def test_numero_em_texto_tambem_entra_no_calculo(bronze):
+    dados = bronze(["Valor"], _vendas("R$ 999.999,00"))
+    assert problema(diagnosticar(dados), "outlier").linhas == (14,)
+
+
+def test_linha_de_total_nao_conta_como_outlier(bronze):
+    """O total é muito maior que cada venda, mas já tem a sua própria verificação."""
+    dados = bronze(["Data", "Valor"],
+                   [["05/01/2026", v[0]] for v in _vendas()] + [["TOTAL", 1373.0]])
+    assert "outlier" not in codigos(diagnosticar(dados))
