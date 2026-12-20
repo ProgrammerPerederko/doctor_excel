@@ -69,8 +69,8 @@ def test_alteracoes_chegam_como_texto_para_a_tela(cliente):
 
 
 def test_mesmo_arquivo_nao_e_reprocessado(cliente, banco):
-    assert tratar(cliente).json()["reaproveitado"] is False
-    assert tratar(cliente, nome="copia.csv").json()["reaproveitado"] is True
+    tratar(cliente)
+    tratar(cliente, nome="copia.csv")
     with sqlite3.connect(banco) as con:
         assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 1
 
@@ -168,3 +168,13 @@ def test_processamento_lento_nao_trava_as_outras_requisicoes(banco, monkeypatch,
     finally:
         app.dependency_overrides.clear()
     assert espera < 0.5, f"/saude esperou {espera:.2f}s pelo upload"
+
+
+def test_resposta_nao_revela_se_o_arquivo_ja_tinha_sido_enviado(cliente):
+    """Se a resposta mudasse para um arquivo já conhecido, bastaria enviar a cópia de uma
+    planilha confidencial para descobrir se outra pessoa já a enviou (oráculo de existência)."""
+    primeira = tratar(cliente).json()
+    segunda = tratar(cliente).json()
+    assert "reaproveitado" not in primeira
+    assert primeira == segunda
+
