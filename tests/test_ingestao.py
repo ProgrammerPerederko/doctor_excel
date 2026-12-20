@@ -1,4 +1,5 @@
 import pytest
+from openpyxl import Workbook
 
 from doctor_excel import ingestao
 from doctor_excel.ingestao import (
@@ -87,3 +88,19 @@ def test_linha_com_datas_e_reais_nao_e_confundida_com_cabecalho():
     assert bruta.linha_cabecalho == 2  # linha do Excel, contando a partir de 1
     assert list(bruta.dados.columns[:4]) == ["Data", "Cliente", "coluna_3", "Valor"]
 
+
+
+def test_erro_do_excel_nao_some_na_leitura(tmp_path):
+    """O pandas transforma célula de erro (#REF!) em vazio. A ingestão precisa
+    devolver o texto do erro, senão a qualidade nunca consegue apontar."""
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Produto", "Valor"])
+    ws.append(["Cabo", 100])
+    ws.append(["Disjuntor", "#REF!"])  # o openpyxl grava como célula de erro
+    caminho = tmp_path / "com_erro.xlsx"
+    wb.save(caminho)
+    assert ws["B3"].data_type == "e"  # garante que o teste usa uma célula de erro de verdade
+
+    bruta = ler_arquivo(caminho)
+    assert bruta.dados.loc[1, "Valor"] == "#REF!"
