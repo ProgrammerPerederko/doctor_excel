@@ -223,3 +223,32 @@ def test_celula_so_com_espacos_e_vazio_disfarcado(bronze):
 def test_espaco_invisivel_do_excel_tambem_conta(bronze):
     dados = bronze(["Cliente"], [["Ana\xa0"], ["Bia"], ["Caio"]])
     assert problema(diagnosticar(dados), "espaco_sobrando").linhas == (2,)
+
+
+# ---------- de onde vem a repetição (issues #24 e #25) ----------
+
+def test_linha_duplicada_diz_de_qual_linha_e_copia(bronze):
+    dados = bronze(["Cliente", "Valor"],
+                   [["Ana", "100"], ["Bia", "200"], ["Ana", "100"], ["Ana", "100"]])
+    p = problema(diagnosticar(dados), "linha_duplicada")
+    assert p.linhas == (4, 5)  # as duas cópias
+    assert p.descricao == "2 cópias da linha 2"
+
+
+def test_cada_linha_original_vira_um_problema(bronze):
+    dados = bronze(["Cliente"], [["Ana"], ["Bia"], ["Ana"], ["Bia"]])
+    duplicadas = [p for p in diagnosticar(dados) if p.codigo == "linha_duplicada"]
+    assert [(p.descricao, p.linhas) for p in duplicadas] == [
+        ("Cópia da linha 2", (4,)),
+        ("Cópia da linha 3", (5,)),
+    ]
+
+
+def test_nome_repetido_cita_a_outra_coluna_e_a_letra(bronze):
+    """'Valor (R$)' e 'Valor (R$) ' só diferem por um espaço invisível."""
+    dados = bronze(["Data", "Valor (R$)", "Cliente", "Valor (R$) "],
+                   [["05/01/2026", 1.0, "Ana", 2.0]])
+    repetidos = {p.coluna: p.descricao for p in diagnosticar(dados)
+                 if p.codigo == "nome_repetido"}
+    assert repetidos["Valor (R$)"] == "Mesmo nome da coluna 'Valor (R$)·' (coluna D)"
+    assert repetidos["Valor (R$) "] == "Mesmo nome da coluna 'Valor (R$)' (coluna B)"

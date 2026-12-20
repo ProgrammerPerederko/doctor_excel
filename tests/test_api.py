@@ -36,7 +36,7 @@ def test_problema_vem_com_dimensao_gravidade_e_linhas(cliente):
     [problema] = enviar(cliente, "vendas.csv", csv).json()["problemas"]
     assert problema == {
         "codigo": "linha_duplicada",
-        "descricao": "1 linha(s) repetida(s)",
+        "descricao": "Cópia da linha 2",
         "dimensao": "unicidade",
         "gravidade": "alta",
         "coluna": None,
