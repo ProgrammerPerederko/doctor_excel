@@ -104,7 +104,8 @@ Como cada planilha tem colunas diferentes, cada linha é guardada como uma lista
 ## Como rodar
 ```bash
 python -m venv .venv            # depois ative o ambiente
-pip install -e ".[dev]"
+pip install --require-hashes -r requirements-dev.txt   # versões travadas
+pip install --no-deps -e .
 pytest                          # roda os testes
 uvicorn doctor_excel.api:app --reload   # site em http://127.0.0.1:8000
 ```
@@ -146,6 +147,16 @@ for sugestao in relatorio.sugestoes:
 | `DOCTOR_EXCEL_RETENCAO_DIAS` | `7` | depois de quantos dias as planilhas tratadas são apagadas |
 
 **Atrás de um proxy** (como na maioria das plataformas de nuvem), rode o uvicorn com `--proxy-headers --forwarded-allow-ips=<IP do proxy>`. Assim ele usa o IP verdadeiro de quem visita no limite de envios. O cabeçalho `X-Forwarded-For` não é lido direto, porque qualquer um pode falsificá-lo.
+
+### Dependências travadas
+`requirements.txt` (só o que o site precisa, para o deploy) e `requirements-dev.txt` (mais as ferramentas de teste) travam a versão e o hash de cada pacote. São gerados a partir do `pyproject.toml` pelo [pip-tools](https://github.com/jazzband/pip-tools):
+
+```bash
+pip-compile --generate-hashes --strip-extras --allow-unsafe -o requirements.txt pyproject.toml
+pip-compile --generate-hashes --strip-extras --allow-unsafe --extra dev -o requirements-dev.txt pyproject.toml
+```
+
+O Dependabot abre PRs atualizando os locks, e a CI confere cada atualização antes do merge.
 
 ## Como o diagnóstico classifica os problemas
 Cada problema tem uma **dimensão** (completude, unicidade, validade, consistência ou acurácia) e uma **gravidade**:
