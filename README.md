@@ -65,7 +65,22 @@ planilha ──► bronze ──────────► qualidade ──► 
 | `qualidade.py` | as verificações do diagnóstico |
 | `tratamento.py` | camada silver e registro de alterações |
 | `exportacao.py` | Excel e CSV tratados, sem injeção de fórmula |
+| `persistencia.py` + `sql/schema.sql` | banco SQLite com as camadas, o diagnóstico e as alterações |
 | `api.py` + `web/` | API (FastAPI) e site |
+
+### Banco de dados
+O SQLite guarda cada etapa, com o script de criação versionado em [`src/doctor_excel/sql/schema.sql`](src/doctor_excel/sql/schema.sql):
+
+| Tabela | O que guarda |
+|---|---|
+| `arquivos` | um registro por arquivo enviado, identificado pelo hash SHA-256 |
+| `linhas_bronze` | o dado exatamente como veio |
+| `problemas` | o diagnóstico |
+| `tratamentos` | cada tratamento do arquivo, com as opções usadas |
+| `linhas_silver` | os dados tratados, com a linha de origem |
+| `alteracoes` | tudo o que o tratamento mudou |
+
+Como cada planilha tem colunas diferentes, cada linha é guardada como uma lista JSON na ordem das colunas, e os nomes das colunas ficam à parte.
 
 ## Como rodar
 ```bash

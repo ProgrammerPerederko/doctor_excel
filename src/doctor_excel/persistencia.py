@@ -1,0 +1,170 @@
+"""Persistência: guarda bronze, diagnóstico e silver num banco SQLite.
+
+O formato das tabelas está documentado em sql/schema.sql. Este módulo só
+traduz entre os objetos do projeto (DataFrame, Problema, Alteracao) e as
+linhas do banco.
+
+Cada função recebe a conexão em vez de abrir a sua própria: quem chama
+decide onde fica o banco (um arquivo em produção, ":memory:" nos testes) e
+quando confirmar (commit) ou desfazer (rollback).
+"""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from dataclasses import asdict
+from datetime import date
+from importlib.resources import files
+
+import pandas as pd
+
+from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PlanilhaBruta
+from doctor_excel.qualidade import Dimensao, Gravidade, Problema
+from doctor_excel.tratamento import Alteracao, Opcoes, ResultadoTratamento, TipoColuna
+
+_MARCA_DE_DATA = "$data"
+_DTYPE_POR_TIPO = {TipoColuna.NUMERO: "float64", TipoColuna.DATA: "datetime64[ns]"}
+
+
+# ---------- valores <-> JSON ----------
+
+def _para_json(valor: object) -> object:
+    """JSON não tem data nem NaN: data vira {"$data": "..."} e vazio vira null."""
+    if valor is None or valor is pd.NaT:
+        return None
+    if isinstance(valor, float) and math.isnan(valor):
+        return None
+    if isinstance(valor, date):  # datetime e pd.Timestamp herdam de date
+        return {_MARCA_DE_DATA: pd.Timestamp(valor).isoformat()}
+    if hasattr(valor, "item"):  # números do numpy (np.int64, np.float64)
+        return _para_json(valor.item())
+    return valor
+
+
+def _de_json(valor: object) -> object:
+    if isinstance(valor, dict) and _MARCA_DE_DATA in valor:
+        return pd.Timestamp(valor[_MARCA_DE_DATA]).to_pydatetime()
+    return valor
+
+
+def _codificar(valor: object) -> str:
+    return json.dumps(_para_json(valor), ensure_ascii=False)
+
+
+def _codificar_lista(valores) -> str:
+    return json.dumps([_para_json(v) for v in valores], ensure_ascii=False)
+
+
+def _decodificar_lista(texto: str) -> list:
+    return [_de_json(v) for v in json.loads(texto)]
+
+
+# ---------- banco ----------
+
+def criar_banco(conexao: sqlite3.Connection) -> None:
+    """Cria as tabelas, se ainda não existirem. Pode ser chamado mais de uma vez."""
+    conexao.executescript(files("doctor_excel").joinpath("sql/schema.sql").read_text("utf-8"))
+    conexao.execute("PRAGMA foreign_keys = ON")
+
+
+def salvar_arquivo(conexao: sqlite3.Connection, planilha: PlanilhaBruta) -> int:
+    """Guarda o arquivo e a camada bronze. Devolve o id do arquivo."""
+    dados = planilha.dados
+    colunas = [n for n in dados.columns if n != COLUNA_LINHA_ORIGEM]
+    cursor = conexao.execute(
+        "INSERT INTO arquivos (hash_sha256, nome, linha_cabecalho, ingerido_em, colunas) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (planilha.hash_sha256, planilha.arquivo, planilha.linha_cabecalho,
+         planilha.ingerido_em.isoformat(), json.dumps(colunas, ensure_ascii=False)))
+    arquivo_id = cursor.lastrowid
+    posicoes = [i for i, n in enumerate(dados.columns) if n != COLUNA_LINHA_ORIGEM]
+    conexao.executemany(
+        "INSERT INTO linhas_bronze (arquivo_id, linha_origem, valores) VALUES (?, ?, ?)",
+        ((arquivo_id, int(linha[COLUNA_LINHA_ORIGEM]),
+          _codificar_lista(linha.iloc[posicoes]))
+         for _, linha in dados.iterrows()))
+    return arquivo_id
+
+
+def carregar_bronze(conexao: sqlite3.Connection, arquivo_id: int) -> pd.DataFrame:
+    (colunas,) = conexao.execute(
+        "SELECT colunas FROM arquivos WHERE id = ?", (arquivo_id,)).fetchone()
+    linhas = conexao.execute(
+        "SELECT linha_origem, valores FROM linhas_bronze WHERE arquivo_id = ? "
+        "ORDER BY linha_origem", (arquivo_id,)).fetchall()
+    dados = pd.DataFrame([_decodificar_lista(v) for _, v in linhas],
+                         columns=json.loads(colunas), dtype=object)
+    dados[COLUNA_LINHA_ORIGEM] = [linha for linha, _ in linhas]
+    return dados
+
+
+def salvar_problemas(conexao: sqlite3.Connection, arquivo_id: int,
+                     problemas: list[Problema]) -> None:
+    conexao.executemany(
+        "INSERT INTO problemas (arquivo_id, codigo, descricao, dimensao, gravidade, coluna, "
+        "linhas) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ((arquivo_id, p.codigo, p.descricao, p.dimensao.value, p.gravidade.value, p.coluna,
+          json.dumps(list(p.linhas))) for p in problemas))
+
+
+def carregar_problemas(conexao: sqlite3.Connection, arquivo_id: int) -> list[Problema]:
+    linhas = conexao.execute(
+        "SELECT codigo, descricao, dimensao, gravidade, coluna, linhas FROM problemas "
+        "WHERE arquivo_id = ? ORDER BY id", (arquivo_id,)).fetchall()
+    return [Problema(codigo, descricao, Dimensao(dimensao), Gravidade(gravidade), coluna,
+                     tuple(json.loads(numeros)))
+            for codigo, descricao, dimensao, gravidade, coluna, numeros in linhas]
+
+
+def opcoes_em_json(opcoes: Opcoes) -> str:
+    """Sempre na mesma ordem de chaves, para o mesmo conjunto de opções dar o mesmo texto."""
+    return json.dumps(asdict(opcoes), sort_keys=True)
+
+
+def salvar_tratamento(conexao: sqlite3.Connection, arquivo_id: int, opcoes: Opcoes,
+                      resultado: ResultadoTratamento) -> int:
+    """Guarda a silver e o registro de alterações. Devolve o id do tratamento."""
+    dados = resultado.dados
+    colunas = [{"nome": n, "tipo": resultado.tipos[n].value}
+               for n in dados.columns if n != COLUNA_LINHA_ORIGEM]
+    cursor = conexao.execute(
+        "INSERT INTO tratamentos (arquivo_id, opcoes, colunas) VALUES (?, ?, ?)",
+        (arquivo_id, opcoes_em_json(opcoes), json.dumps(colunas, ensure_ascii=False)))
+    tratamento_id = cursor.lastrowid
+    nomes = [c["nome"] for c in colunas]
+    conexao.executemany(
+        "INSERT INTO linhas_silver (tratamento_id, posicao, linha_origem, valores) "
+        "VALUES (?, ?, ?, ?)",
+        ((tratamento_id, posicao, int(linha[COLUNA_LINHA_ORIGEM]), _codificar_lista(linha[nomes]))
+         for posicao, (_, linha) in enumerate(dados.iterrows())))
+    conexao.executemany(
+        "INSERT INTO alteracoes (tratamento_id, linha, coluna, antes, depois, motivo) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ((tratamento_id, a.linha, a.coluna, _codificar(a.antes), _codificar(a.depois), a.motivo)
+         for a in resultado.alteracoes))
+    return tratamento_id
+
+
+def carregar_tratamento(conexao: sqlite3.Connection, tratamento_id: int) -> ResultadoTratamento:
+    (colunas_json,) = conexao.execute(
+        "SELECT colunas FROM tratamentos WHERE id = ?", (tratamento_id,)).fetchone()
+    colunas = json.loads(colunas_json)
+    linhas = conexao.execute(
+        "SELECT linha_origem, valores FROM linhas_silver WHERE tratamento_id = ? "
+        "ORDER BY posicao", (tratamento_id,)).fetchall()
+    tipos = {c["nome"]: TipoColuna(c["tipo"]) for c in colunas}
+    valores = [_decodificar_lista(v) for _, v in linhas]
+    dados = pd.DataFrame(valores, columns=list(tipos), dtype=object)
+    for nome, tipo in tipos.items():
+        if tipo in _DTYPE_POR_TIPO:
+            dados[nome] = dados[nome].astype(_DTYPE_POR_TIPO[tipo])
+    dados[COLUNA_LINHA_ORIGEM] = [linha for linha, _ in linhas]
+
+    alteracoes = [
+        Alteracao(linha, coluna, _de_json(json.loads(antes)), _de_json(json.loads(depois)),
+                  motivo)
+        for linha, coluna, antes, depois, motivo in conexao.execute(
+            "SELECT linha, coluna, antes, depois, motivo FROM alteracoes "
+            "WHERE tratamento_id = ? ORDER BY id", (tratamento_id,))]
+    return ResultadoTratamento(dados, tipos, alteracoes)
