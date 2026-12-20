@@ -1,23 +1,6 @@
 from datetime import datetime
 
-import pandas as pd
-import pytest
-
 from doctor_excel.qualidade import Dimensao, Gravidade, diagnosticar
-
-
-@pytest.fixture
-def bronze():
-    """Fábrica de DataFrames no formato que a ingestão entrega.
-
-    Em vez de devolver um DataFrame pronto, a fixture devolve uma FUNÇÃO.
-    Assim cada teste monta exatamente os dados de que precisa.
-    """
-    def _criar(colunas, linhas, primeira_linha=2):
-        dados = pd.DataFrame(linhas, columns=colunas, dtype=object)
-        dados["_linha_origem"] = range(primeira_linha, primeira_linha + len(dados))
-        return dados
-    return _criar
 
 
 def codigos(problemas):
