@@ -51,7 +51,10 @@
         <span class="spinner" aria-hidden="true"></span>
         <h2 id="carregando-titulo">Examinando sua planilha…</h2>
         <p class="mono suave" id="carregando-arquivo"></p>
-        <p class="suave" id="carregando-texto">Lendo o arquivo, achando o cabeçalho e verificando a qualidade dos dados.</p>
+        <ol id="carregando-etapas" class="etapas" aria-live="polite"></ol>
+        <div class="progresso" role="progressbar" aria-label="Progresso" aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow="0"><span id="carregando-barra"></span></div>
+        <p class="mono suave" id="carregando-porcentagem" aria-hidden="true">0%</p>
       </div>
     </section>
 

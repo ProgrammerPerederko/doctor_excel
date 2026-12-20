@@ -45,6 +45,17 @@ let filtroAtual = "todos";
 let arquivoAtual = null;   // guardado para tratar e baixar sem pedir o arquivo de novo
 let opcoesAtuais = null;
 
+// Etapas mostradas no carregamento. A API faz tudo numa requisição só, então o site
+// não sabe em que ponto o servidor está: as etapas avançam por TEMPO, e a última
+// fica "em andamento" até a resposta chegar. A barra nunca chega a 100% antes disso.
+const ETAPAS_DIAGNOSTICO = ["Enviando o arquivo", "Achando o cabeçalho",
+  "Verificando a qualidade dos dados", "Montando o diagnóstico"];
+const ETAPAS_TRATAMENTO = ["Enviando o arquivo", "Corrigindo os problemas escolhidos",
+  "Reconhecendo a área da planilha", "Calculando os indicadores"];
+const TEMPO_POR_ETAPA = 650; // ms: o mínimo para a pessoa conseguir ler cada etapa
+const SEM_ANIMACAO = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const ICONE_CHECK = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+
 const MOEDA = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const NUMERO = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 
@@ -69,26 +80,85 @@ async function enviar(arquivo) {
   if (erro) return mostrarErro(erro);
 
   arquivoAtual = arquivo;
-  mostrarCarregando("Examinando sua planilha…",
-    "Lendo o arquivo, achando o cabeçalho e verificando a qualidade dos dados.");
-
+  mostrarCarregando("Examinando sua planilha…");
   const corpo = new FormData();
   corpo.append("arquivo", arquivo);
   try {
-    const resposta = await fetch(ROTA_DIAGNOSTICO, { method: "POST", body: corpo });
-    const dados = await resposta.json().catch(() => ({}));
-    if (!resposta.ok) return mostrarErro(dados.detail || `Erro ${resposta.status} no servidor.`);
-    mostrarDiagnostico(dados);
-  } catch {
-    mostrarErro("Não foi possível falar com o servidor. Confira se a API está rodando.");
+    mostrarDiagnostico(await comEtapas(ETAPAS_DIAGNOSTICO, () => pedir(ROTA_DIAGNOSTICO, corpo)));
+  } catch (erro) {
+    mostrarErro(mensagemDeErro(erro));
   }
 }
 
-function mostrarCarregando(titulo, texto) {
+// ---------- pedidos à API ----------
+class ErroDoServidor extends Error {}
+
+async function pedir(rota, corpo) {
+  const resposta = await fetch(rota, { method: "POST", body: corpo });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) throw new ErroDoServidor(dados.detail || `Erro ${resposta.status} no servidor.`);
+  return dados;
+}
+
+function mensagemDeErro(erro) {
+  return erro instanceof ErroDoServidor
+    ? erro.message
+    : "Não foi possível falar com o servidor. Confira se a API está rodando.";
+}
+
+function mostrarCarregando(titulo) {
   $("#carregando-titulo").textContent = titulo;
-  $("#carregando-texto").textContent = texto;
   $("#carregando-arquivo").textContent = arquivoAtual ? arquivoAtual.name : "";
   mostrar("tela-carregando");
+}
+
+// ---------- etapas do carregamento ----------
+const esperar = (ms) => new Promise((resolver) => setTimeout(resolver, SEM_ANIMACAO ? 0 : ms));
+
+function desenharEtapas(etapas) {
+  const lista = $("#carregando-etapas");
+  lista.replaceChildren();
+  for (const texto of etapas) {
+    const item = elemento("li", "etapa");
+    const marca = elemento("span", "etapa-marca");
+    marca.innerHTML = ICONE_CHECK; // ícone fixo do código, não vem do usuário
+    item.append(marca, elemento("span", null, texto));
+    lista.append(item);
+  }
+}
+
+// Marca as etapas antes de `atual` como feitas e `atual` como em andamento.
+// Com atual === total, todas estão feitas e a barra chega a 100%.
+function marcarEtapa(atual, total) {
+  document.querySelectorAll("#carregando-etapas .etapa").forEach((item, i) => {
+    item.className = `etapa ${i < atual ? "feita" : i === atual ? "atual" : ""}`;
+  });
+  const porcentagem = Math.round((atual / total) * 100);
+  $("#carregando-barra").style.width = `${porcentagem}%`;
+  $(".progresso").setAttribute("aria-valuenow", String(porcentagem));
+  $("#carregando-porcentagem").textContent = `${porcentagem}%`;
+}
+
+// Roda `tarefa` (o pedido à API) enquanto anima as etapas. Se a resposta vier rápido,
+// as etapas que faltam são concluídas depressa; se demorar, a última espera por ela.
+async function comEtapas(etapas, tarefa) {
+  desenharEtapas(etapas);
+  let atual = 0;
+  marcarEtapa(atual, etapas.length);
+  let terminou = false;
+  const pedido = tarefa().finally(() => { terminou = true; });
+
+  while (!terminou && atual < etapas.length - 1) {
+    await Promise.race([esperar(TEMPO_POR_ETAPA), pedido.catch(() => {})]);
+    if (!terminou) marcarEtapa(++atual, etapas.length);
+  }
+  const resultado = await pedido; // se der erro, ele sobe para quem chamou
+  for (atual += 1; atual <= etapas.length; atual += 1) {
+    marcarEtapa(atual, etapas.length);
+    await esperar(160);
+  }
+  await esperar(250); // um instante com tudo ✓ antes de trocar de tela
+  return resultado;
 }
 
 function mostrarErro(mensagem) {
@@ -195,15 +265,11 @@ function corpoDoEnvio() {
 
 async function tratar() {
   opcoesAtuais = lerOpcoes();
-  mostrarCarregando("Tratando sua planilha…",
-    "Corrigindo os problemas escolhidos, reconhecendo a área e calculando os indicadores.");
+  mostrarCarregando("Tratando sua planilha…");
   try {
-    const resposta = await fetch(ROTA_TRATAMENTO, { method: "POST", body: corpoDoEnvio() });
-    const dados = await resposta.json().catch(() => ({}));
-    if (!resposta.ok) return mostrarErro(dados.detail || `Erro ${resposta.status} no servidor.`);
-    mostrarResultado(dados);
-  } catch {
-    mostrarErro("Não foi possível falar com o servidor. Confira se a API está rodando.");
+    mostrarResultado(await comEtapas(ETAPAS_TRATAMENTO, () => pedir(ROTA_TRATAMENTO, corpoDoEnvio())));
+  } catch (erro) {
+    mostrarErro(mensagemDeErro(erro));
   }
 }
 

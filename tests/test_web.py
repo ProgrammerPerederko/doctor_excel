@@ -67,3 +67,18 @@ def test_opcoes_desmarcadas_sao_enviadas_como_false(cliente):
     """Checkbox desmarcado não vai no formulário: sem isso, a API usaria o padrão (true)."""
     script = cliente.get("/app.js").text
     assert 'caixa.checked ? "true" : "false"' in script
+
+
+def test_carregamento_mostra_etapas_e_barra_de_progresso(cliente):
+    pagina = cliente.get("/").text
+    assert 'id="carregando-etapas"' in pagina
+    # leitor de tela anuncia a etapa atual e lê a barra como progresso
+    assert 'aria-live="polite"' in pagina
+    assert 'role="progressbar"' in pagina
+
+
+def test_etapas_do_diagnostico_e_do_tratamento(cliente):
+    script = cliente.get("/app.js").text
+    assert "ETAPAS_DIAGNOSTICO" in script and "ETAPAS_TRATAMENTO" in script
+    # o progresso é estimado: a barra não pode chegar a 100% antes da resposta
+    assert "comEtapas(" in script
