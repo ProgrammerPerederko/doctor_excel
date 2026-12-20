@@ -104,6 +104,7 @@ def _e_numero_em_texto(valor: object) -> bool:
 VAZIOS_DISFARCADOS = frozenset({
     "n/a", "na", "n.a.", "n/d", "nd", "-", "--", "—", "null", "none", "nan",
     "?", "s/i", "sem informação", "sem informacao", "vazio",
+    "",  # célula só com espaços: depois do strip() não sobra nada
 })
 
 
@@ -300,11 +301,46 @@ class ErrosDoExcel(Verificacao):
         return problemas
 
 
+class EspacosSobrando(Verificacao):
+    """'Ana ' e 'Ana' parecem iguais, mas viram duas categorias numa tabela dinâmica.
+
+    Só conta espaço no começo ou no fim: espaço no meio ("Ana Clara") é normal.
+    O strip() do Python também remove o espaço invisível (\\xa0) que o Excel cola.
+    """
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            mascara = serie.map(self._tem_espaco_sobrando)
+            if mascara.any():
+                problemas.append(Problema(
+                    "espaco_sobrando",
+                    f"{mascara.sum()} texto(s) com espaço no começo ou no fim "
+                    f"(ex.: {_exemplos(serie[mascara].map(self._mostrar_espacos))})",
+                    Dimensao.CONSISTENCIA, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+    @staticmethod
+    def _mostrar_espacos(texto: str) -> str:
+        """Troca os espaços das pontas por '·', senão eles somem na tela."""
+        miolo = texto.strip()
+        inicio = len(texto) - len(texto.lstrip())
+        fim = len(texto) - len(texto.rstrip())
+        return "·" * inicio + miolo + "·" * fim
+
+    @staticmethod
+    def _tem_espaco_sobrando(valor: object) -> bool:
+        if not isinstance(valor, str) or _tem_verificacao_propria(valor):
+            return False
+        return valor != valor.strip()
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
-    ErrosDoExcel(),
+    ErrosDoExcel(), EspacosSobrando(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}

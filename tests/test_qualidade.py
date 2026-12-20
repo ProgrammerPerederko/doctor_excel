@@ -205,6 +205,7 @@ def test_espaco_no_comeco_ou_no_fim_aponta_coluna_e_linhas(bronze):
     assert p.linhas == (3, 4)
     assert p.dimensao is Dimensao.CONSISTENCIA
     assert p.gravidade is Gravidade.MEDIA
+    assert "'Ana·'" in p.descricao  # espaço invisível vira '·' para dar para ver
 
 
 def test_espaco_no_meio_do_texto_e_normal(bronze):
