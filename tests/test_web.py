@@ -96,3 +96,60 @@ def test_botao_de_voltar_existe_e_comeca_escondido(cliente):
 def test_carregamento_nao_entra_no_caminho_de_volta(cliente):
     script = cliente.get("/app.js").text
     assert "TELAS_DE_PASSAGEM" in script and '"tela-carregando"' in script
+
+
+# ---------- página inicial de login (#90) ----------
+
+def _html(cliente) -> str:
+    return cliente.get("/").text
+
+
+def test_pagina_inicial_tem_login_com_email_e_senha(cliente):
+    html = _html(cliente)
+    assert 'id="tela-entrada"' in html
+    # type="email" e type="password" escondem a senha e trazem o teclado certo no celular;
+    # o autocomplete deixa o gerenciador de senhas preencher e sugerir senhas fortes.
+    assert re.search(r'<input[^>]*type="email"[^>]*autocomplete="email"', html)
+    assert re.search(r'<input[^>]*type="password"[^>]*autocomplete="current-password"', html)
+
+
+def test_login_e_opcional(cliente):
+    html = _html(cliente)
+    assert 'data-acao="sem-conta"' in html
+    assert "Continuar sem conta" in html
+
+
+def test_formulario_tem_entrar_e_criar_conta(cliente):
+    html = _html(cliente)
+    assert 'data-modo="entrar"' in html
+    assert 'data-modo="criar"' in html
+
+
+def test_senha_tem_os_mesmos_limites_da_api(cliente):
+    from doctor_excel.contas import SENHA_MAXIMA, SENHA_MINIMA
+
+    campo = re.search(r'<input[^>]*type="password"[^>]*>', _html(cliente)).group(0)
+    assert f'minlength="{SENHA_MINIMA}"' in campo
+    assert f'maxlength="{SENHA_MAXIMA}"' in campo
+
+
+def test_topo_mostra_a_conta_e_o_botao_de_sair(cliente):
+    html = _html(cliente)
+    assert 'id="conta-email"' in html
+    assert 'data-acao="sair"' in html
+
+
+def test_site_usa_as_rotas_de_conta(cliente):
+    js = cliente.get("/app.js").text
+    assert '"/sessao"' in js
+    assert '"/contas"' in js
+    # O e-mail vem do servidor: textContent, nunca innerHTML (XSS).
+    assert "conta-email\").textContent" in js
+
+
+def test_elementos_com_display_proprio_respeitam_o_hidden(cliente):
+    """Um "display: flex" no CSS passa por cima do atributo hidden. Todo elemento que o JS
+    esconde e que tem display próprio precisa de uma regra [hidden] { display: none }."""
+    css = cliente.get("/estilo.css").text
+    for seletor in (".tela", ".voltar", ".conta-logada"):
+        assert f"{seletor}[hidden] {{ display: none; }}" in css
