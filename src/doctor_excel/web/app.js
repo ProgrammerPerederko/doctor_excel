@@ -85,6 +85,8 @@ function mostrar(idTela) {
 function voltar() {
   const anterior = historicoDeTelas.pop();
   if (anterior) exibir(anterior);
+  if (anterior === "tela-entrada") $("#conta-entrar").hidden = true;
+  else if ($("#conta-logada").hidden) $("#conta-entrar").hidden = false;
 }
 
 // "Enviar outra planilha": começa do zero, sem caminho de volta.
@@ -500,6 +502,140 @@ function criarCartao(p) {
   return cartao;
 }
 
+// ---------- conta (opcional) ----------
+// A sessão vive num cookie HttpOnly: o JavaScript não lê o cookie, só pergunta ao
+// servidor quem entrou. Assim, um XSS não consegue roubar a sessão.
+const CHAVE_SEM_CONTA = "doctor-excel:sem-conta";
+let modoEntrada = "entrar";
+
+async function pedirJson(metodo, rota, corpo) {
+  const resposta = await fetch(rota, {
+    method: metodo,
+    headers: corpo ? { "Content-Type": "application/json" } : {},
+    body: corpo ? JSON.stringify(corpo) : undefined,
+  });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) {
+    // Erros de validação do FastAPI vêm como lista; os nossos, como texto.
+    const mensagem = typeof dados.detail === "string" ? dados.detail : "Confira o e-mail e a senha.";
+    throw new ErroDoServidor(mensagem);
+  }
+  return dados;
+}
+
+function definirConta(email) {
+  $("#conta-logada").hidden = !email;
+  $("#conta-entrar").hidden = Boolean(email) || telaAtual() === "tela-entrada";
+  $("#conta-email").textContent = email || "";
+  $(".conta-avatar").dataset.inicial = email ? email[0] : "";
+}
+
+function lembrarSemConta(sim) {
+  // sessionStorage: vale só nesta aba. Pode falhar (modo privado, bloqueio): sem problema.
+  try {
+    if (sim) sessionStorage.setItem(CHAVE_SEM_CONTA, "1");
+    else sessionStorage.removeItem(CHAVE_SEM_CONTA);
+  } catch { /* segue sem lembrar */ }
+}
+
+function escolheuSemConta() {
+  try { return sessionStorage.getItem(CHAVE_SEM_CONTA) === "1"; } catch { return false; }
+}
+
+async function verificarSessao() {
+  try {
+    const { email } = await pedirJson("GET", "/sessao");
+    definirConta(email);
+    exibir("tela-envio");
+  } catch {
+    exibir(escolheuSemConta() ? "tela-envio" : "tela-entrada");
+    definirConta(null);
+  }
+}
+
+function trocarModo(modo) {
+  modoEntrada = modo;
+  const criando = modo === "criar";
+  for (const botao of document.querySelectorAll("[data-modo]")) {
+    botao.setAttribute("aria-pressed", String(botao.dataset.modo === modo));
+  }
+  // "new-password" faz o gerenciador de senhas sugerir uma senha forte ao criar a conta.
+  $("#entrada-senha").autocomplete = criando ? "new-password" : "current-password";
+  $("#entrada-dica").hidden = !criando;
+  $("#entrada-enviar").textContent = criando ? "Criar conta" : "Entrar";
+  mostrarErroDeEntrada(null);
+}
+
+function mostrarErroDeEntrada(mensagem) {
+  const caixa = $("#entrada-erro");
+  caixa.hidden = !mensagem;
+  caixa.textContent = mensagem || "";
+}
+
+function conferirFormulario(email, senha) {
+  if (!email || !$("#entrada-email").checkValidity()) return "Digite um e-mail válido.";
+  if (!senha) return "Digite a senha.";
+  if (modoEntrada === "criar" && senha.length < 8) return "A senha precisa ter pelo menos 8 caracteres.";
+  return null;
+}
+
+async function entrar() {
+  const email = $("#entrada-email").value.trim();
+  const senha = $("#entrada-senha").value;
+  const problema = conferirFormulario(email, senha);
+  if (problema) return mostrarErroDeEntrada(problema);
+
+  const botao = $("#entrada-enviar");
+  const textoOriginal = botao.textContent;
+  botao.disabled = true;
+  botao.textContent = modoEntrada === "criar" ? "Criando conta…" : "Entrando…";
+  try {
+    const rota = modoEntrada === "criar" ? "/contas" : "/sessao";
+    const dados = await pedirJson("POST", rota, { email, senha });
+    $("#form-entrada").reset();
+    mostrarErroDeEntrada(null);
+    lembrarSemConta(false);
+    historicoDeTelas.length = 0; // depois de entrar, voltar para o login não faz sentido
+    exibir("tela-envio");
+    definirConta(dados.email);
+  } catch (erro) {
+    mostrarErroDeEntrada(mensagemDeErro(erro));
+    $("#entrada-senha").select();
+  } finally {
+    botao.disabled = false;
+    botao.textContent = textoOriginal;
+  }
+}
+
+function continuarSemConta() {
+  lembrarSemConta(true);
+  mostrar("tela-envio");
+  definirConta(null);
+}
+
+function irParaEntrada() {
+  mostrar("tela-entrada");
+  definirConta(null);
+  $("#entrada-email").focus();
+}
+
+async function sair() {
+  try { await pedirJson("DELETE", "/sessao"); } catch { /* o cookie expira sozinho */ }
+  lembrarSemConta(false);
+  historicoDeTelas.length = 0;
+  trocarModo("entrar");
+  exibir("tela-entrada");
+  definirConta(null);
+}
+
+function alternarSenhaVisivel(botao) {
+  const campo = $("#entrada-senha");
+  const mostrando = campo.type === "text";
+  campo.type = mostrando ? "password" : "text";
+  botao.textContent = mostrando ? "Mostrar" : "Ocultar";
+  botao.setAttribute("aria-pressed", String(!mostrando));
+}
+
 // ---------- privacidade ----------
 // O prazo vem da API, para o aviso nunca contradizer a configuração do servidor.
 async function mostrarPrazoDeRetencao() {
@@ -513,6 +649,7 @@ async function mostrarPrazoDeRetencao() {
 
 // ---------- eventos ----------
 function iniciar() {
+  verificarSessao();
   mostrarPrazoDeRetencao();
   const zona = $("#zona");
   const input = $("#arquivo");
@@ -531,7 +668,15 @@ function iniciar() {
     if (e.target.closest("[data-acao='voltar']")) voltar();
     const botaoBaixar = e.target.closest("[data-acao='baixar']");
     if (botaoBaixar) baixar(botaoBaixar);
+    const botaoModo = e.target.closest("[data-modo]");
+    if (botaoModo) trocarModo(botaoModo.dataset.modo);
+    if (e.target.closest("[data-acao='sem-conta']")) continuarSemConta();
+    if (e.target.closest("[data-acao='ir-entrar']")) irParaEntrada();
+    if (e.target.closest("[data-acao='sair']")) sair();
+    const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
+    if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
+  $("#form-entrada").addEventListener("submit", (e) => { e.preventDefault(); entrar(); });
   $("#form-tratamento").addEventListener("submit", (e) => { e.preventDefault(); tratar(); });
 }
 

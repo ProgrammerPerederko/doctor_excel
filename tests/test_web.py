@@ -145,3 +145,11 @@ def test_site_usa_as_rotas_de_conta(cliente):
     assert '"/contas"' in js
     # O e-mail vem do servidor: textContent, nunca innerHTML (XSS).
     assert "conta-email\").textContent" in js
+
+
+def test_elementos_com_display_proprio_respeitam_o_hidden(cliente):
+    """Um "display: flex" no CSS passa por cima do atributo hidden. Todo elemento que o JS
+    esconde e que tem display próprio precisa de uma regra [hidden] { display: none }."""
+    css = cliente.get("/estilo.css").text
+    for seletor in (".tela", ".voltar", ".conta-logada"):
+        assert f"{seletor}[hidden] {{ display: none; }}" in css
