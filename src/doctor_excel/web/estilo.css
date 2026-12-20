@@ -71,6 +71,17 @@ main { max-width: 1200px; margin: 0 auto; padding: var(--espaco-48) var(--espaco
 .selo { background: var(--cor-primaria-suave); color: var(--cor-primaria); border-radius: var(--raio-pilula);
   padding: var(--espaco-4) var(--espaco-12); font-size: 12px; font-weight: 500; }
 
+/* ---------- voltar ---------- */
+.barra-voltar { min-height: 0; }
+.voltar { display: inline-flex; align-items: center; gap: var(--espaco-4); margin-bottom: var(--espaco-16);
+  padding: var(--espaco-4) var(--espaco-12) var(--espaco-4) var(--espaco-8); border: 0; border-radius: var(--raio-pilula);
+  background: transparent; color: var(--cor-texto-suave); font: 500 15px/24px var(--fonte); cursor: pointer; }
+.voltar:hover { background: var(--cor-superficie-suave); color: var(--cor-texto); }
+.voltar:focus-visible { outline: 2px solid var(--cor-primaria); outline-offset: 2px; }
+.voltar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+  stroke-linejoin: round; }
+.voltar[hidden] { display: none; }
+
 /* ---------- zona de upload ---------- */
 .zona { width: min(760px, 100%); display: flex; flex-direction: column; align-items: center; gap: var(--espaco-16);
   padding: var(--espaco-48) var(--espaco-32); background: var(--cor-superficie); border: 1.5px dashed var(--cor-borda);
@@ -195,7 +206,9 @@ main { max-width: 1200px; margin: 0 auto; padding: var(--espaco-48) var(--espaco
 .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--espaco-16); }
 .kpi { display: flex; flex-direction: column; gap: var(--espaco-8); background: var(--cor-superficie);
   border: 1px solid var(--cor-borda); border-radius: var(--raio-lg); padding: 20px; box-shadow: var(--sombra-cartao); }
-.kpi-valor { font-size: 32px; line-height: 40px; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; }
+/* Encolhe em telas menores: "R$ 1.181.473,06" não pode passar da borda do cartão. */
+.kpi-valor { font-size: clamp(22px, 2.6vw, 32px); line-height: 1.25; font-weight: 600; letter-spacing: -.5px;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .kpi-topo { display: flex; justify-content: space-between; align-items: center; gap: var(--espaco-8); }
 details summary { cursor: pointer; color: var(--cor-primaria); font-size: 13px; line-height: 20px; font-weight: 500; }
 details[open] summary { margin-bottom: var(--espaco-8); }

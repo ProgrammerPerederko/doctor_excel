@@ -60,9 +60,37 @@ const MOEDA = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL
 const NUMERO = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
 
 // ---------- navegação entre telas ----------
-function mostrar(idTela) {
+// Pilha das telas visitadas, para o botão "← Voltar". O carregamento é só uma
+// passagem: se entrasse na pilha, voltar do resultado cairia no círculo girando.
+const TELAS_DE_PASSAGEM = new Set(["tela-carregando"]);
+const historicoDeTelas = [];
+
+function telaAtual() {
+  const visivel = document.querySelector(".tela:not([hidden])");
+  return visivel ? visivel.id : null;
+}
+
+function exibir(idTela) {
   for (const tela of document.querySelectorAll(".tela")) tela.hidden = tela.id !== idTela;
+  $("[data-acao='voltar']").hidden = historicoDeTelas.length === 0 || TELAS_DE_PASSAGEM.has(idTela);
   window.scrollTo({ top: 0 });
+}
+
+function mostrar(idTela) {
+  const atual = telaAtual();
+  if (atual && atual !== idTela && !TELAS_DE_PASSAGEM.has(atual)) historicoDeTelas.push(atual);
+  exibir(idTela);
+}
+
+function voltar() {
+  const anterior = historicoDeTelas.pop();
+  if (anterior) exibir(anterior);
+}
+
+// "Enviar outra planilha": começa do zero, sem caminho de volta.
+function recomecar() {
+  historicoDeTelas.length = 0;
+  exibir("tela-envio");
 }
 
 // ---------- envio ----------
@@ -80,6 +108,10 @@ async function enviar(arquivo) {
   if (erro) return mostrarErro(erro);
 
   arquivoAtual = arquivo;
+  // Limpa o campo: o navegador só avisa "arquivo escolhido" quando o arquivo muda,
+  // então, sem isso, voltar e escolher o mesmo arquivo de novo não faria nada.
+  // O arquivo continua guardado em arquivoAtual para o tratamento e o download.
+  $("#arquivo").value = "";
   mostrarCarregando("Examinando sua planilha…");
   const corpo = new FormData();
   corpo.append("arquivo", arquivo);
@@ -495,8 +527,8 @@ function iniciar() {
   zona.addEventListener("drop", (e) => { const arquivo = e.dataTransfer.files[0]; if (arquivo) enviar(arquivo); });
 
   document.addEventListener("click", (e) => {
-    if (e.target.closest("[data-acao='recomecar']")) { input.value = ""; mostrar("tela-envio"); }
-    if (e.target.closest("[data-acao='voltar-diagnostico']")) mostrar("tela-diagnostico");
+    if (e.target.closest("[data-acao='recomecar']")) recomecar();
+    if (e.target.closest("[data-acao='voltar']")) voltar();
     const botaoBaixar = e.target.closest("[data-acao='baixar']");
     if (botaoBaixar) baixar(botaoBaixar);
   });
