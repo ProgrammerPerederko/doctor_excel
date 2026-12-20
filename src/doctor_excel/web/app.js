@@ -617,6 +617,7 @@ function trocarModo(modo) {
   // "new-password" faz o gerenciador de senhas sugerir uma senha forte ao criar a conta.
   $("#entrada-senha").autocomplete = criando ? "new-password" : "current-password";
   $("#entrada-dica").hidden = !criando;
+  $("#entrada-aceite-caixa").hidden = !criando;
   $("#entrada-enviar").textContent = criando ? "Criar conta" : "Entrar";
   mostrarErroDeEntrada(null);
 }
@@ -631,6 +632,9 @@ function conferirFormulario(email, senha) {
   if (!email || !$("#entrada-email").checkValidity()) return "Digite um e-mail válido.";
   if (!senha) return "Digite a senha.";
   if (modoEntrada === "criar" && senha.length < 8) return "A senha precisa ter pelo menos 8 caracteres.";
+  if (modoEntrada === "criar" && !$("#entrada-aceite").checked) {
+    return "Para criar a conta, aceite os Termos de uso e a Política de privacidade.";
+  }
   return null;
 }
 
@@ -646,7 +650,10 @@ async function entrar() {
   botao.textContent = modoEntrada === "criar" ? "Criando conta…" : "Entrando…";
   try {
     const rota = modoEntrada === "criar" ? "/contas" : "/sessao";
-    const dados = await pedirJson("POST", rota, { email, senha });
+    const corpo = modoEntrada === "criar"
+      ? { email, senha, aceite_termos: $("#entrada-aceite").checked }
+      : { email, senha };
+    const dados = await pedirJson("POST", rota, corpo);
     $("#form-entrada").reset();
     mostrarErroDeEntrada(null);
     lembrarSemConta(false);
@@ -690,6 +697,54 @@ function alternarSenhaVisivel(botao) {
   campo.type = mostrando ? "password" : "text";
   botao.textContent = mostrando ? "Mostrar" : "Ocultar";
   botao.setAttribute("aria-pressed", String(!mostrando));
+}
+
+// ---------- minha conta (LGPD) ----------
+function abrirConta() {
+  if (!contaAtual) return irParaEntrada();
+  $("#conta-tela-email").textContent = contaAtual.email;
+  $("#conta-tela-status").textContent = contaAtual.confirmado ? "e-mail confirmado" : "e-mail ainda não confirmado";
+  $("#form-excluir").reset();
+  $("#excluir-erro").hidden = true;
+  mostrar("tela-conta");
+}
+
+async function baixarMeusDados(botao) {
+  botao.disabled = true;
+  try {
+    const resposta = await fetch("/contas/eu/dados");
+    if (!resposta.ok) throw new ErroDoServidor("Não foi possível gerar o arquivo. Entre de novo e tente outra vez.");
+    const url = URL.createObjectURL(await resposta.blob());
+    const link = Object.assign(document.createElement("a"), { href: url, download: "meus-dados-doctor-excel.json" });
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (erro) {
+    avisar(mensagemDeErro(erro));
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+async function excluirMinhaConta() {
+  const senha = $("#excluir-senha").value;
+  const erro = $("#excluir-erro");
+  if (!senha) {
+    erro.textContent = "Digite a sua senha para confirmar.";
+    erro.hidden = false;
+    return;
+  }
+  try {
+    await pedirJson("DELETE", "/contas/eu", { senha });
+    lembrarSemConta(false);
+    historicoDeTelas.length = 0;
+    trocarModo("entrar");
+    exibir("tela-entrada");
+    definirConta(null);
+    avisar("Sua conta foi excluída, junto com o histórico. Obrigado por ter usado o Doctor Excel.", { sucesso: true });
+  } catch (falha) {
+    erro.textContent = mensagemDeErro(falha);
+    erro.hidden = false;
+  }
 }
 
 // ---------- histórico ----------
@@ -870,10 +925,14 @@ function iniciar() {
     if (botaoApagarItem) apagarDoHistorico(botaoApagarItem);
     const botaoApagarTudo = e.target.closest("[data-acao='apagar-historico']");
     if (botaoApagarTudo) apagarHistorico(botaoApagarTudo);
+    if (e.target.closest("[data-acao='ir-conta']")) abrirConta();
+    const botaoDados = e.target.closest("[data-acao='baixar-dados']");
+    if (botaoDados) baixarMeusDados(botaoDados);
     const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
     if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
   $("#form-entrada").addEventListener("submit", (e) => { e.preventDefault(); entrar(); });
+  $("#form-excluir").addEventListener("submit", (e) => { e.preventDefault(); excluirMinhaConta(); });
   $("#form-tratamento").addEventListener("submit", (e) => { e.preventDefault(); tratar(); });
 }
 

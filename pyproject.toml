@@ -36,4 +36,4 @@ select = ["E", "W", "F", "I", "B", "UP"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-doctor_excel = ["web/*", "web/fontes/*", "sql/*.sql"]
+doctor_excel = ["web/*", "web/fontes/*", "sql/*.sql", "paginas/*.html"]

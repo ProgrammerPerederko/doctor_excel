@@ -179,3 +179,25 @@ def test_tela_de_historico(cliente):
 
 def test_aviso_de_privacidade_fala_do_historico(cliente):
     assert "o histórico guarda só um resumo" in _html(cliente)
+
+
+def test_cadastro_tem_aceite_dos_termos(cliente):
+    html = _html(cliente)
+    assert re.search(r'<input[^>]*id="entrada-aceite"[^>]*type="checkbox"', html)
+    assert 'href="/termos-de-uso"' in html
+    assert 'href="/politica-de-privacidade"' in html
+    assert "aceite_termos" in cliente.get("/app.js").text
+
+
+def test_rodape_com_os_documentos_em_toda_tela(cliente):
+    rodape = re.search(r"<footer.*?</footer>", _html(cliente), flags=re.S).group(0)
+    assert "/termos-de-uso" in rodape and "/politica-de-privacidade" in rodape
+
+
+def test_tela_minha_conta_com_baixar_e_excluir(cliente):
+    html = _html(cliente)
+    assert 'id="tela-conta"' in html
+    assert 'data-acao="baixar-dados"' in html
+    assert 'id="form-excluir"' in html
+    js = cliente.get("/app.js").text
+    assert '"/contas/eu"' in js and '"/contas/eu/dados"' in js

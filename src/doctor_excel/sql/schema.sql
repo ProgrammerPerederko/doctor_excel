@@ -82,7 +82,9 @@ CREATE TABLE IF NOT EXISTS usuarios (
     email       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     senha_hash  TEXT    NOT NULL,
     criado_em   TEXT    NOT NULL,
-    email_confirmado_em TEXT          -- NULL enquanto a pessoa não abrir o link
+    email_confirmado_em TEXT,         -- NULL enquanto a pessoa não abrir o link
+    termos_versao       TEXT,         -- versão dos Termos e da Política aceitos no cadastro
+    termos_aceitos_em   TEXT          -- quando aceitou (prova do aceite, LGPD art. 8º)
 );
 
 -- O token da sessão só existe no cookie de quem entrou. Aqui fica o hash SHA-256

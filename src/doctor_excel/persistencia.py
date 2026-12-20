@@ -73,6 +73,8 @@ def _decodificar_lista(texto: str) -> list:
 # não mexe numa tabela que já existe, então um banco antigo ganha a coluna aqui.
 _COLUNAS_NOVAS = (
     ("usuarios", "email_confirmado_em", "TEXT"),
+    ("usuarios", "termos_versao", "TEXT"),
+    ("usuarios", "termos_aceitos_em", "TEXT"),
 )
 
 
