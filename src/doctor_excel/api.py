@@ -290,8 +290,57 @@ class LimiteDeEnvios:
 
 
 limitador = LimitadorDeEnvios(maximo=int(os.environ.get("DOCTOR_EXCEL_ENVIOS_POR_MINUTO", "20")))
-# Adicionado por último = roda primeiro: recusa o envio antes de receber o arquivo.
+# Adicionado depois do LimiteDeCorpo = roda antes dele: recusa o envio sem receber o arquivo.
 app.add_middleware(LimiteDeEnvios, limitador=limitador)
+
+
+# ---------- cabeçalhos de segurança ----------
+
+# Tudo só do próprio site. Sem 'unsafe-inline': nenhum script ou estilo escrito dentro
+# do HTML roda, o que corta a maioria dos ataques de XSS mesmo se algum escapar.
+POLITICA_DE_CONTEUDO = "; ".join([
+    "default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'",
+    "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'self'",
+    "form-action 'self'", "frame-ancestors 'none'",
+])
+CABECALHOS_DE_SEGURANCA = [
+    (b"x-content-type-options", b"nosniff"),   # o navegador não "adivinha" o tipo do arquivo
+    (b"x-frame-options", b"DENY"),             # ninguém embute o site (clickjacking)
+    (b"referrer-policy", b"no-referrer"),      # não conta para outros sites de onde a pessoa veio
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+]
+# O /docs (Swagger) carrega scripts de uma CDN: com a CSP do site, ele quebraria.
+SEM_CSP = ("/docs", "/redoc")
+
+
+class CabecalhosDeSeguranca:
+    """Middleware ASGI que acrescenta os cabeçalhos de segurança a toda resposta,
+    inclusive aos erros e às recusas dos outros middlewares (por isso fica por fora)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        extras = list(CABECALHOS_DE_SEGURANCA)
+        if not scope["path"].startswith(SEM_CSP):
+            extras.append((b"content-security-policy", POLITICA_DE_CONTEUDO.encode()))
+        if scope.get("scheme") == "https":
+            # HSTS: o navegador passa a usar sempre https. Em http não tem efeito.
+            extras.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
+
+        async def enviar_com_cabecalhos(mensagem):
+            if mensagem["type"] == "http.response.start":
+                mensagem["headers"] = [*mensagem.get("headers", []), *extras]
+            await send(mensagem)
+
+        await self.app(scope, receive, enviar_com_cabecalhos)
+
+
+app.add_middleware(CabecalhosDeSeguranca)  # o último adicionado fica por fora de todos
 
 
 async def ler_com_limite(arquivo: UploadFile) -> bytes:

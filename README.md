@@ -178,6 +178,8 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 ## Segurança
 - O **diagnóstico** (`/diagnostico`) lê o arquivo em memória e descarta: nada fica salvo.
 - O **tratamento** (`/tratamento`) guarda o arquivo, a versão tratada e as alterações no SQLite (`data/`, ou o caminho em `DOCTOR_EXCEL_BANCO`), para não reprocessar o mesmo arquivo. O prazo para apagar esses dados está na issue #68, a resolver antes do deploy público.
+- Cabeçalhos de segurança em toda resposta: `Content-Security-Policy` só com o próprio site (sem `unsafe-inline`), proteção contra clickjacking, `nosniff`, `no-referrer` e HSTS em https.
+- O site não carrega nada de fora: as fontes (IBM Plex, licença OFL) são servidas pelo próprio site, e o IP de quem visita não vai para o Google.
 - Cada IP pode fazer até 20 envios por minuto; acima disso, a resposta é 429 com `Retry-After`.
 - A API não expõe ids do banco: o download reenvia o arquivo em vez de pedir por um número, para ninguém baixar a planilha de outra pessoa trocando o número no endereço (IDOR).
 - Uploads acima de 10 MB são recusados: pelo cabeçalho `Content-Length`, quando ele existe, e contando os bytes à medida que chegam, quando falta (envio "chunked") ou mente.

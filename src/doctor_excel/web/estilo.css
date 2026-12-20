@@ -1,3 +1,18 @@
+/* Fontes servidas pelo próprio site (licença OFL em /fontes/OFL.txt). Antes vinham do
+   Google, que recebia o IP de cada visitante, e a CSP precisaria liberar o domínio dele. */
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url(/fontes/ibm-plex-sans-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url(/fontes/ibm-plex-sans-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap;
+  src: url(/fontes/ibm-plex-sans-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 700; font-display: swap;
+  src: url(/fontes/ibm-plex-sans-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url(/fontes/ibm-plex-mono-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url(/fontes/ibm-plex-mono-latin-500-normal.woff2) format("woff2"); }
+
 /* Tokens: os mesmos nomes e valores das variáveis do Figma (página Fundamentos). */
 :root {
   --cor-fundo: #F5F6F2;
