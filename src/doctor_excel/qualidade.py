@@ -119,6 +119,11 @@ def _e_numero_em_texto(valor: object) -> bool:
     return isinstance(valor, str) and interpretar_numero(valor) is not None
 
 
+def _e_numero(valor: object) -> bool:
+    """Número de verdade ou número em texto ("R$ 10,00")."""
+    return _e_numero_de_verdade(valor) or _e_numero_em_texto(valor)
+
+
 # Textos que as pessoas digitam para dizer "não tem valor". Comparados já em
 # minúsculas e sem espaços nas pontas, por isso "N/A", "n/a" e " N/A " batem.
 VAZIOS_DISFARCADOS = frozenset({
@@ -390,6 +395,14 @@ class EspacosSobrando(Verificacao):
         return valor != valor.strip()
 
 
+def _linhas_de_total(dados: pd.DataFrame) -> pd.Series:
+    """Linhas com a palavra total/subtotal/soma e pelo menos um número."""
+    so_dados = _so_dados(dados)
+    tem_palavra = so_dados.map(_e_palavra_de_total).any(axis=1)
+    tem_numero = so_dados.map(_e_numero).any(axis=1)
+    return tem_palavra & tem_numero
+
+
 class LinhasDeTotal(Verificacao):
     """Linha TOTAL no meio dos dados entra na soma da coluna e dobra o resultado.
 
@@ -398,11 +411,7 @@ class LinhasDeTotal(Verificacao):
     """
 
     def verificar(self, dados):
-        so_dados = _so_dados(dados)
-        tem_palavra = so_dados.map(_e_palavra_de_total).any(axis=1)
-        tem_numero = so_dados.map(
-            lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v)).any(axis=1)
-        mascara = tem_palavra & tem_numero
+        mascara = _linhas_de_total(dados)
         if not mascara.any():
             return []
         return [Problema(
@@ -462,11 +471,65 @@ class DatasEmFormatosDiferentes(Verificacao):
         return problemas
 
 
+# Regra do IQR (intervalo interquartil). Os livros usam 1,5; aqui usamos 3 para só
+# apontar o que está MUITO fora: com 1,5, uma venda grande legítima já viraria alarme.
+MULTIPLICADOR_IQR = 3
+MINIMO_PARA_OUTLIER = 10  # com poucos valores, os quartis não dizem nada
+
+
+def _para_numero(valor: object) -> float | None:
+    if _e_numero_de_verdade(valor):
+        return float(valor)
+    if isinstance(valor, str):
+        return interpretar_numero(valor)
+    return None
+
+
+def _formatar_br(numero: float) -> str:
+    """1234567.8 -> '1.234.567,80'"""
+    return f"{numero:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+class Outliers(Verificacao):
+    """Valor muito fora do padrão da coluna, como 999999 numa coluna de vendas de ~R$ 200.
+
+    Usa quartis em vez de média e desvio padrão porque os quartis não se deixam
+    puxar pelo próprio outlier. Gravidade baixa: pode ser erro de digitação, mas
+    também pode ser uma venda grande de verdade. Quem decide é a pessoa.
+    """
+
+    def verificar(self, dados):
+        problemas = []
+        fora_da_conta = _linhas_de_total(dados)  # o total já tem a sua própria verificação
+        for nome, serie in _colunas_numericas(dados):
+            numeros = serie.map(_para_numero).astype(float)
+            numeros[fora_da_conta] = float("nan")
+            validos = numeros.dropna()
+            if len(validos) < MINIMO_PARA_OUTLIER:
+                continue
+            q1, q3 = validos.quantile(0.25), validos.quantile(0.75)
+            iqr = q3 - q1
+            if iqr == 0:
+                continue  # todos (quase) iguais: não dá para dizer o que é "fora do padrão"
+            minimo, maximo = q1 - MULTIPLICADOR_IQR * iqr, q3 + MULTIPLICADOR_IQR * iqr
+            mascara = (numeros < minimo) | (numeros > maximo)
+            if mascara.any():
+                problemas.append(Problema(
+                    "outlier",
+                    f"{mascara.sum()} valor(es) muito fora do padrão da coluna, que vai de "
+                    f"{_formatar_br(minimo)} a {_formatar_br(maximo)} "
+                    f"(ex.: {_exemplos(serie[mascara])})",
+                    Dimensao.ACURACIA, Gravidade.BAIXA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
     ErrosDoExcel(), EspacosSobrando(), LinhasDeTotal(), DatasEmFormatosDiferentes(),
+    Outliers(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
