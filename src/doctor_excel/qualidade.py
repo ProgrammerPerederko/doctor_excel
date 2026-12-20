@@ -133,7 +133,7 @@ VAZIOS_DISFARCADOS = frozenset({
 })
 
 
-def _e_vazio_disfarcado(valor: object) -> bool:
+def e_vazio_disfarcado(valor: object) -> bool:
     return isinstance(valor, str) and valor.strip().lower() in VAZIOS_DISFARCADOS
 
 
@@ -144,7 +144,7 @@ ERROS_DO_EXCEL = frozenset({
 })
 
 
-def _e_erro_do_excel(valor: object) -> bool:
+def e_erro_do_excel(valor: object) -> bool:
     return isinstance(valor, str) and valor.strip().upper() in ERROS_DO_EXCEL
 
 
@@ -155,7 +155,7 @@ def _e_palavra_de_total(valor: object) -> bool:
 def _tem_verificacao_propria(valor: object) -> bool:
     """Vazios disfarçados, erros do Excel e palavras de total são apontados pelas
     suas próprias verificações, então as verificações de tipo de coluna os ignoram."""
-    return _e_vazio_disfarcado(valor) or _e_erro_do_excel(valor) or _e_palavra_de_total(valor)
+    return e_vazio_disfarcado(valor) or e_erro_do_excel(valor) or _e_palavra_de_total(valor)
 
 
 def _exemplos(valores: pd.Series) -> str:
@@ -340,7 +340,7 @@ class VaziosDisfarcados(Verificacao):
     def verificar(self, dados):
         problemas = []
         for nome, serie in _colunas_de_dados(dados):
-            mascara = serie.map(_e_vazio_disfarcado)
+            mascara = serie.map(e_vazio_disfarcado)
             if mascara.any():
                 problemas.append(Problema(
                     "vazio_disfarcado",
@@ -357,7 +357,7 @@ class ErrosDoExcel(Verificacao):
     def verificar(self, dados):
         problemas = []
         for nome, serie in _colunas_de_dados(dados):
-            mascara = serie.map(_e_erro_do_excel)
+            mascara = serie.map(e_erro_do_excel)
             if mascara.any():
                 problemas.append(Problema(
                     "erro_do_excel",
@@ -395,7 +395,7 @@ class EspacosSobrando(Verificacao):
         return valor != valor.strip()
 
 
-def _linhas_de_total(dados: pd.DataFrame) -> pd.Series:
+def linhas_de_total(dados: pd.DataFrame) -> pd.Series:
     """Linhas com a palavra total/subtotal/soma e pelo menos um número."""
     so_dados = _so_dados(dados)
     tem_palavra = so_dados.map(_e_palavra_de_total).any(axis=1)
@@ -411,7 +411,7 @@ class LinhasDeTotal(Verificacao):
     """
 
     def verificar(self, dados):
-        mascara = _linhas_de_total(dados)
+        mascara = linhas_de_total(dados)
         if not mascara.any():
             return []
         return [Problema(
@@ -490,6 +490,18 @@ def _formatar_br(numero: float) -> str:
     return f"{numero:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def limites_de_outlier(numeros: pd.Series) -> tuple[float, float] | None:
+    """Faixa "normal" da coluna pela regra do IQR, ou None se não dá para calcular."""
+    validos = numeros.dropna()
+    if len(validos) < MINIMO_PARA_OUTLIER:
+        return None  # com poucos valores, os quartis não dizem nada
+    q1, q3 = validos.quantile(0.25), validos.quantile(0.75)
+    iqr = q3 - q1
+    if iqr == 0:
+        return None  # todos (quase) iguais: não dá para dizer o que é "fora do padrão"
+    return q1 - MULTIPLICADOR_IQR * iqr, q3 + MULTIPLICADOR_IQR * iqr
+
+
 class Outliers(Verificacao):
     """Valor muito fora do padrão da coluna, como 999999 numa coluna de vendas de ~R$ 200.
 
@@ -500,18 +512,14 @@ class Outliers(Verificacao):
 
     def verificar(self, dados):
         problemas = []
-        fora_da_conta = _linhas_de_total(dados)  # o total já tem a sua própria verificação
+        fora_da_conta = linhas_de_total(dados)  # o total já tem a sua própria verificação
         for nome, serie in _colunas_numericas(dados):
             numeros = serie.map(_para_numero).astype(float)
             numeros[fora_da_conta] = float("nan")
-            validos = numeros.dropna()
-            if len(validos) < MINIMO_PARA_OUTLIER:
+            limites = limites_de_outlier(numeros)
+            if limites is None:
                 continue
-            q1, q3 = validos.quantile(0.25), validos.quantile(0.75)
-            iqr = q3 - q1
-            if iqr == 0:
-                continue  # todos (quase) iguais: não dá para dizer o que é "fora do padrão"
-            minimo, maximo = q1 - MULTIPLICADOR_IQR * iqr, q3 + MULTIPLICADOR_IQR * iqr
+            minimo, maximo = limites
             mascara = (numeros < minimo) | (numeros > maximo)
             if mascara.any():
                 problemas.append(Problema(
