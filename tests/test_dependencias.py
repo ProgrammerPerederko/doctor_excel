@@ -33,3 +33,30 @@ def test_lock_tem_hash_de_cada_pacote():
         pacotes = re.findall(r"^[A-Za-z0-9._-]+==\S+ \\$", texto, flags=re.M)
         assert pacotes
         assert texto.count("--hash=sha256:") >= len(pacotes)
+
+
+# O pip-compile resolve as dependências só para o sistema em que roda (o Linux da CI) e
+# descarta as condições de sistema. No Windows, isso quebrava a instalação pelo lock:
+# o uvloop (só Linux e Mac) entrava sem condição, e o colorama (que o click usa no
+# Windows) ficava de fora, e o --require-hashes recusa pacote sem hash.
+LOCKS = ("requirements.txt", "requirements-dev.txt")
+
+
+def _linha_do_pacote(arquivo: str, nome: str) -> str | None:
+    texto = (RAIZ / arquivo).read_text(encoding="utf-8")
+    achado = re.search(rf"^{nome}==.*$", texto, flags=re.M | re.I)
+    return achado.group(0) if achado else None
+
+
+def test_uvloop_nao_e_instalado_no_windows():
+    for arquivo in LOCKS:
+        linha = _linha_do_pacote(arquivo, "uvloop")
+        if linha:
+            assert 'sys_platform != "win32"' in linha, arquivo
+
+
+def test_colorama_travado_para_o_windows():
+    for arquivo in LOCKS:
+        if _linha_do_pacote(arquivo, "click"):
+            linha = _linha_do_pacote(arquivo, "colorama")
+            assert linha and 'sys_platform == "win32"' in linha, arquivo

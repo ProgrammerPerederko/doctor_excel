@@ -153,8 +153,15 @@ for sugestao in relatorio.sugestoes:
 `requirements.txt` (só o que o site precisa, para o deploy) e `requirements-dev.txt` (mais as ferramentas de teste) travam a versão e o hash de cada pacote. São gerados a partir do `pyproject.toml` pelo [pip-tools](https://github.com/jazzband/pip-tools):
 
 ```bash
-pip-compile --generate-hashes --strip-extras --allow-unsafe -o requirements.txt pyproject.toml
-pip-compile --generate-hashes --strip-extras --allow-unsafe --extra dev -o requirements-dev.txt pyproject.toml
+pip install pip-tools
+python scripts/travar_dependencias.py
+```
+
+O script roda o `pip-compile` e depois devolve as condições de sistema que ele descarta (o `uvloop` só no Linux e no Mac; o `colorama` no Windows), para o lock instalar nos três. Instalar pelo lock, em qualquer sistema:
+
+```bash
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps -e .
 ```
 
 O Dependabot abre PRs atualizando os locks, e a CI confere cada atualização antes do merge.
