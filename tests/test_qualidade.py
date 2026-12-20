@@ -351,3 +351,10 @@ def test_linha_de_total_nao_conta_como_outlier(bronze):
     dados = bronze(["Data", "Valor"],
                    [["05/01/2026", v[0]] for v in _vendas()] + [["TOTAL", 1373.0]])
     assert "outlier" not in codigos(diagnosticar(dados))
+
+
+def test_coluna_duplicada_mostra_os_espacos_do_nome(bronze):
+    dados = bronze([" Cliente ", "Nome"], [["Ana", "Ana"], ["Bia", "Bia"]])
+    p = problema(diagnosticar(dados), "coluna_duplicada")
+    assert p.descricao == "Mesmo conteúdo da coluna '·Cliente·'"
+

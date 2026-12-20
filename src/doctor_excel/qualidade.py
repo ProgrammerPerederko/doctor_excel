@@ -240,7 +240,8 @@ class ColunasDuplicadas(Verificacao):
             conteudo = tuple(serie.astype(str))
             if conteudo in ja_vistas:
                 problemas.append(Problema(
-                    "coluna_duplicada", f"Mesmo conteúdo da coluna '{ja_vistas[conteudo]}'",
+                    "coluna_duplicada",
+                    f"Mesmo conteúdo da coluna '{_mostrar_espacos(ja_vistas[conteudo])}'",
                     Dimensao.UNICIDADE, Gravidade.MEDIA, coluna=nome))
             else:
                 ja_vistas[conteudo] = nome

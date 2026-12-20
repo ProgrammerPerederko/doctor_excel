@@ -27,3 +27,30 @@ def test_rotas_da_api_continuam_funcionando(cliente):
 
 def test_endereco_inexistente_devolve_404(cliente):
     assert cliente.get("/nao-existe").status_code == 404
+
+
+def _codigos_do_diagnostico() -> set[str]:
+    """Todos os códigos de problema que o qualidade.py pode gerar."""
+    import re
+    from pathlib import Path
+
+    import doctor_excel.qualidade as qualidade
+
+    fonte = Path(qualidade.__file__).read_text(encoding="utf-8")
+    return set(re.findall(r'Problema\(\s*"([a-z_]+)"', fonte))
+
+
+def test_todo_problema_do_diagnostico_tem_titulo_no_site(cliente):
+    """Sem título, o cartão mostraria o código cru ("numero_como_texto")."""
+    script = cliente.get("/app.js").text
+    codigos = _codigos_do_diagnostico()
+    assert len(codigos) >= 15  # garante que a busca no código achou os problemas
+    sem_titulo = {c for c in codigos if f"{c}:" not in script}
+    assert sem_titulo == set()
+
+
+def test_site_mostra_os_espacos_escondidos_no_nome_da_coluna(cliente):
+    """'Valor (R$) ' precisa aparecer como 'Valor (R$)·', e não ser cortado com trim()."""
+    script = cliente.get("/app.js").text
+    assert "function mostrarEspacos" in script
+    assert "p.coluna.trim()" not in script
