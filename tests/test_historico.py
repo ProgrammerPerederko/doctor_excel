@@ -2,10 +2,10 @@
 import sqlite3
 
 import pytest
-from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, registrar
 
 from doctor_excel import historico
 from doctor_excel.contas import criar_conta
+from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, registrar
 from doctor_excel.persistencia import criar_banco
 
 SENHA = "cabo-flexivel-2,5mm"
