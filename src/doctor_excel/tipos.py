@@ -97,6 +97,17 @@ def formato_da_data(texto: str) -> str | None:
     return None
 
 
+def interpretar_data(texto: str) -> datetime | None:
+    """Converte o texto em data, usando o primeiro formato conhecido que servir."""
+    limpo = texto.strip()
+    for formato in _FORMATOS_DE_DATA:
+        try:
+            return datetime.strptime(limpo, formato)
+        except ValueError:
+            continue
+    return None
+
+
 def parece_data(texto: str) -> bool:
     """True se o texto é uma data válida num dos formatos comuns no Brasil."""
     return formato_da_data(texto) is not None
