@@ -13,14 +13,14 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections import Counter
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 
 import pandas as pd
 
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PREFIXO_COLUNA_SEM_NOME
-from doctor_excel.tipos import interpretar_numero
+from doctor_excel.tipos import formato_da_data, interpretar_numero
 
 
 class Dimensao(StrEnum):
@@ -82,12 +82,32 @@ def _so_dados(dados: pd.DataFrame) -> pd.DataFrame:
     return dados.drop(columns=COLUNA_LINHA_ORIGEM)
 
 
+def _mostrar_espacos(texto: str) -> str:
+    """Troca os espaços das pontas por '·', senão eles somem na tela."""
+    inicio = len(texto) - len(texto.lstrip())
+    fim = len(texto) - len(texto.rstrip())
+    return "·" * inicio + texto.strip() + "·" * fim
+
+
+def _letra_da_coluna(posicao: int) -> str:
+    """0 -> A, 25 -> Z, 26 -> AA: o mesmo nome que o Excel mostra no topo da coluna."""
+    letras = ""
+    posicao += 1
+    while posicao:
+        posicao, resto = divmod(posicao - 1, 26)
+        letras = chr(ord("A") + resto) + letras
+    return letras
+
+
 # Uma coluna é "numérica" quando pelo menos 80% dos valores preenchidos são números
 # (de verdade ou em texto). Abaixo disso, é coluna de texto com um número perdido.
 PROPORCAO_COLUNA_NUMERICA = 0.8
 MINIMO_DE_VALORES = 3  # com menos que isso não dá para saber o "tipo" da coluna
 EXEMPLOS_NA_DESCRICAO = 3
 _NUMERO_SIMPLES = re.compile(r"^-?\d+(\.\d+)?$")  # "980", "-3", "12.5"
+# "total", "subtotal", "soma" como palavra inteira no começo do texto.
+# O \b impede que "Totalmix Ltda" seja confundido com uma linha de total.
+_PALAVRA_DE_TOTAL = re.compile(r"^\s*(sub\s*-?\s*)?total\b|^\s*soma\b", re.IGNORECASE)
 
 
 def _e_numero_de_verdade(valor: object) -> bool:
@@ -104,6 +124,7 @@ def _e_numero_em_texto(valor: object) -> bool:
 VAZIOS_DISFARCADOS = frozenset({
     "n/a", "na", "n.a.", "n/d", "nd", "-", "--", "—", "null", "none", "nan",
     "?", "s/i", "sem informação", "sem informacao", "vazio",
+    "",  # célula só com espaços: depois do strip() não sobra nada
 })
 
 
@@ -122,10 +143,14 @@ def _e_erro_do_excel(valor: object) -> bool:
     return isinstance(valor, str) and valor.strip().upper() in ERROS_DO_EXCEL
 
 
+def _e_palavra_de_total(valor: object) -> bool:
+    return isinstance(valor, str) and bool(_PALAVRA_DE_TOTAL.match(valor))
+
+
 def _tem_verificacao_propria(valor: object) -> bool:
-    """Vazios disfarçados e erros do Excel são apontados pelas suas próprias
-    verificações, então as verificações de coluna numérica os ignoram."""
-    return _e_vazio_disfarcado(valor) or _e_erro_do_excel(valor)
+    """Vazios disfarçados, erros do Excel e palavras de total são apontados pelas
+    suas próprias verificações, então as verificações de tipo de coluna os ignoram."""
+    return _e_vazio_disfarcado(valor) or _e_erro_do_excel(valor) or _e_palavra_de_total(valor)
 
 
 def _exemplos(valores: pd.Series) -> str:
@@ -173,14 +198,29 @@ class ColunasSemNome(Verificacao):
 
 
 class NomesRepetidos(Verificacao):
-    """'Valor' e 'valor ' são o mesmo nome para uma pessoa, mas não para o computador."""
+    """'Valor' e 'valor ' são o mesmo nome para uma pessoa, mas não para o computador.
+
+    A mensagem cita a outra coluna e a letra dela, com os espaços visíveis,
+    porque a diferença entre 'Valor (R$)' e 'Valor (R$) ' não aparece na tela.
+    """
 
     def verificar(self, dados):
-        colunas = _colunas_de_dados(dados)
-        contagem = Counter(_normalizar(nome) for nome, _ in colunas)
-        return [Problema("nome_repetido", "Outra coluna tem o mesmo nome",
-                         Dimensao.CONSISTENCIA, Gravidade.ALTA, coluna=nome)
-                for nome, _ in colunas if contagem[_normalizar(nome)] > 1]
+        posicoes: dict[str, list[tuple[int, str]]] = {}
+        for posicao, nome in enumerate(dados.columns):
+            if nome != COLUNA_LINHA_ORIGEM:
+                posicoes.setdefault(_normalizar(nome), []).append((posicao, nome))
+        problemas = []
+        for grupo in posicoes.values():
+            if len(grupo) < 2:
+                continue
+            for posicao, nome in grupo:
+                outras = ", ".join(
+                    f"'{_mostrar_espacos(outro)}' (coluna {_letra_da_coluna(p)})"
+                    for p, outro in grupo if p != posicao)
+                problemas.append(Problema(
+                    "nome_repetido", f"Mesmo nome da coluna {outras}",
+                    Dimensao.CONSISTENCIA, Gravidade.ALTA, coluna=nome))
+        return problemas
 
 
 class ColunasDuplicadas(Verificacao):
@@ -203,17 +243,40 @@ class ColunasDuplicadas(Verificacao):
 
 
 class LinhasDuplicadas(Verificacao):
-    """Linha repetida soma duas vezes no total: por isso é gravidade alta."""
+    """Linha repetida soma duas vezes no total: por isso é gravidade alta.
+
+    Gera um problema por linha original ("2 cópias da linha 7"), para o
+    usuário saber qual manter e quais apagar.
+    """
 
     def verificar(self, dados):
         so_dados = _so_dados(dados)
         preenchidas = so_dados.notna().any(axis=1)  # linha vazia não conta como duplicada
-        mascara = so_dados.duplicated(keep="first") & preenchidas
-        if not mascara.any():
+        envolvidas = so_dados.duplicated(keep=False) & preenchidas
+        if not envolvidas.any():
             return []
-        return [Problema("linha_duplicada", f"{mascara.sum()} linha(s) repetida(s)",
-                         Dimensao.UNICIDADE, Gravidade.ALTA,
-                         linhas=_linhas_origem(dados, mascara))]
+        # Só as linhas envolvidas entram aqui, então comparar o texto de cada célula
+        # é seguro: o duplicated() já garantiu que os valores são iguais de verdade.
+        copias_por_original: dict[int, list[int]] = {}
+        original_da_chave: dict[tuple, int] = {}
+        linhas_envolvidas = so_dados[envolvidas]
+        chaves = linhas_envolvidas.astype(str).itertuples(index=False)
+        for indice, chave in zip(linhas_envolvidas.index, chaves, strict=True):
+            linha = int(dados.at[indice, COLUNA_LINHA_ORIGEM])
+            if chave in original_da_chave:
+                copias_por_original[original_da_chave[chave]].append(linha)
+            else:
+                original_da_chave[chave] = linha
+                copias_por_original[linha] = []
+        return [Problema("linha_duplicada", self._descrever(original, copias),
+                         Dimensao.UNICIDADE, Gravidade.ALTA, linhas=tuple(copias))
+                for original, copias in copias_por_original.items()]
+
+    @staticmethod
+    def _descrever(original: int, copias: list[int]) -> str:
+        if len(copias) == 1:
+            return f"Cópia da linha {original}"
+        return f"{len(copias)} cópias da linha {original}"
 
 
 class NumerosComoTexto(Verificacao):
@@ -300,11 +363,110 @@ class ErrosDoExcel(Verificacao):
         return problemas
 
 
+class EspacosSobrando(Verificacao):
+    """'Ana ' e 'Ana' parecem iguais, mas viram duas categorias numa tabela dinâmica.
+
+    Só conta espaço no começo ou no fim: espaço no meio ("Ana Clara") é normal.
+    O strip() do Python também remove o espaço invisível (\\xa0) que o Excel cola.
+    """
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            mascara = serie.map(self._tem_espaco_sobrando)
+            if mascara.any():
+                problemas.append(Problema(
+                    "espaco_sobrando",
+                    f"{mascara.sum()} texto(s) com espaço no começo ou no fim "
+                    f"(ex.: {_exemplos(serie[mascara].map(_mostrar_espacos))})",
+                    Dimensao.CONSISTENCIA, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+    @staticmethod
+    def _tem_espaco_sobrando(valor: object) -> bool:
+        if not isinstance(valor, str) or _tem_verificacao_propria(valor):
+            return False
+        return valor != valor.strip()
+
+
+class LinhasDeTotal(Verificacao):
+    """Linha TOTAL no meio dos dados entra na soma da coluna e dobra o resultado.
+
+    Para não confundir com um texto qualquer ("Total de clientes por região"),
+    a linha precisa ter a palavra E pelo menos um número: é o número que soma em dobro.
+    """
+
+    def verificar(self, dados):
+        so_dados = _so_dados(dados)
+        tem_palavra = so_dados.map(_e_palavra_de_total).any(axis=1)
+        tem_numero = so_dados.map(
+            lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v)).any(axis=1)
+        mascara = tem_palavra & tem_numero
+        if not mascara.any():
+            return []
+        return [Problema(
+            "linha_de_total",
+            f"{mascara.sum()} linha(s) de total no meio dos dados: entram nas somas "
+            "e contam o mesmo valor duas vezes",
+            Dimensao.UNICIDADE, Gravidade.ALTA, linhas=_linhas_origem(dados, mascara))]
+
+
+DATA_DO_EXCEL = "data do Excel"
+
+
+def _formato(valor: object) -> str | None:
+    """Formato de uma data: data de verdade do Excel, texto em algum formato, ou None."""
+    if isinstance(valor, date):  # datetime e pd.Timestamp herdam de date
+        return DATA_DO_EXCEL
+    if isinstance(valor, str):
+        return formato_da_data(valor)
+    return None
+
+
+class DatasEmFormatosDiferentes(Verificacao):
+    """A mesma coluna com 05/01/2026, 2026-01-05 e 03.03.2026.
+
+    O formato que mais aparece é o principal. Numa planilha do Excel ele costuma
+    ser a data de verdade; as datas digitadas como texto ficam fora dele. Gera
+    dois problemas diferentes: data em outro formato (consistência) e valor que
+    nem é data (validade).
+    """
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            formatos = serie.map(_formato)
+            considerados = serie.notna() & ~serie.map(_tem_verificacao_propria)
+            if considerados.sum() < MINIMO_DE_VALORES:
+                continue
+            if formatos[considerados].notna().mean() < PROPORCAO_COLUNA_NUMERICA:
+                continue  # não é uma coluna de datas
+            principal = formatos[considerados].mode().iloc[0]
+            fora_do_formato = formatos.notna() & (formatos != principal)
+            nao_e_data = considerados & formatos.isna()
+            if fora_do_formato.any():
+                problemas.append(Problema(
+                    "data_em_formato_diferente",
+                    f"{fora_do_formato.sum()} data(s) fora do formato principal da coluna "
+                    f"({principal}) (ex.: {_exemplos(serie[fora_do_formato])})",
+                    Dimensao.CONSISTENCIA, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, fora_do_formato)))
+            if nao_e_data.any():
+                problemas.append(Problema(
+                    "valor_nao_data",
+                    f"{nao_e_data.sum()} valor(es) que não são data numa coluna de datas "
+                    f"(ex.: {_exemplos(serie[nao_e_data])})",
+                    Dimensao.VALIDADE, Gravidade.MEDIA, coluna=nome,
+                    linhas=_linhas_origem(dados, nao_e_data)))
+        return problemas
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
-    ErrosDoExcel(),
+    ErrosDoExcel(), EspacosSobrando(), LinhasDeTotal(), DatasEmFormatosDiferentes(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}

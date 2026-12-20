@@ -1,0 +1,46 @@
+"""Teste de ponta a ponta com a planilha de exemplo.
+
+O gerador coloca cada defeito de propósito, então sabemos exatamente o que o
+Doctor Excel deveria encontrar. Se uma mudança fizer um defeito sumir do
+diagnóstico (ou aparecer um alarme falso), este teste avisa.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from doctor_excel.ingestao import ler_arquivo
+from doctor_excel.qualidade import diagnosticar
+
+GERADOR = Path(__file__).parent.parent / "exemplos" / "gerar_vendas_zuadas.py"
+
+
+@pytest.fixture(scope="module")
+def diagnostico():
+    # roda o gerador como script, do mesmo jeito que uma pessoa rodaria
+    resultado = subprocess.run([sys.executable, str(GERADOR)], check=True,
+                               capture_output=True, text=True)
+    planilha = ler_arquivo(Path(resultado.stdout.strip()))
+    return planilha, diagnosticar(planilha.dados)
+
+
+def linhas_do(problemas, codigo):
+    return sorted(linha for p in problemas if p.codigo == codigo for linha in p.linhas)
+
+
+def test_acha_o_cabecalho_abaixo_do_titulo(diagnostico):
+    planilha, _ = diagnostico
+    assert planilha.linha_cabecalho == 4
+
+
+def test_aponta_cada_defeito_colocado_de_proposito(diagnostico):
+    _, problemas = diagnostico
+    assert linhas_do(problemas, "linha_de_total") == [82]
+    assert linhas_do(problemas, "erro_do_excel") == [21]
+    assert linhas_do(problemas, "linha_duplicada") == [79, 80, 81]
+    assert linhas_do(problemas, "numero_como_texto") == [10, 14]
+    assert linhas_do(problemas, "valor_nao_numerico") == [29]
+    assert linhas_do(problemas, "linha_vazia") == [30, 55]
+    assert linhas_do(problemas, "data_em_formato_diferente") == [8, 13, 17]
+    assert linhas_do(problemas, "valor_nao_data") == [24]

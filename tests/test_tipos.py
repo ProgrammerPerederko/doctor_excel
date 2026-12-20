@@ -1,6 +1,6 @@
 import pytest
 
-from doctor_excel.tipos import interpretar_numero, parece_data, parece_valor
+from doctor_excel.tipos import formato_da_data, interpretar_numero, parece_data, parece_valor
 
 
 @pytest.mark.parametrize(
@@ -47,3 +47,19 @@ def test_parece_valor_cobre_numeros_e_datas():
     assert parece_valor("R$ 10,00")
     assert parece_valor("05/01/2026")
     assert not parece_valor("Cliente")
+
+
+@pytest.mark.parametrize(
+    ("texto", "formato"),
+    [
+        ("05/01/2026", "DD/MM/AAAA"),
+        ("5/1/26", "DD/MM/AA"),
+        ("05-01-2026", "DD-MM-AAAA"),
+        ("03.03.2026", "DD.MM.AAAA"),
+        ("2026-01-05", "AAAA-MM-DD"),
+        ("05/01/2026 14:30", "DD/MM/AAAA HH:MM"),
+        ("ontem", None),
+    ],
+)
+def test_identifica_o_formato_da_data(texto, formato):
+    assert formato_da_data(texto) == formato

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pandas as pd
 import pytest
 
@@ -193,3 +195,135 @@ def test_erro_do_excel_nao_aparece_como_valor_nao_numerico(bronze):
     resultado = codigos(diagnosticar(dados))
     assert "erro_do_excel" in resultado
     assert "valor_nao_numerico" not in resultado
+
+
+# ---------- espaços sobrando (issue #7) ----------
+
+def test_espaco_no_comeco_ou_no_fim_aponta_coluna_e_linhas(bronze):
+    """'Ana ' e 'Ana' viram duas categorias diferentes numa tabela dinâmica."""
+    dados = bronze(["Cliente"], [["Ana"], ["Ana "], [" Bia"], ["Caio"]])
+    p = problema(diagnosticar(dados), "espaco_sobrando")
+    assert p.coluna == "Cliente"
+    assert p.linhas == (3, 4)
+    assert p.dimensao is Dimensao.CONSISTENCIA
+    assert p.gravidade is Gravidade.MEDIA
+    assert "'Ana·'" in p.descricao  # espaço invisível vira '·' para dar para ver
+
+
+def test_espaco_no_meio_do_texto_e_normal(bronze):
+    dados = bronze(["Cliente"], [["Ana Clara"], ["Bia Souza"], ["Caio"]])
+    assert "espaco_sobrando" not in codigos(diagnosticar(dados))
+
+
+def test_celula_so_com_espacos_e_vazio_disfarcado(bronze):
+    dados = bronze(["Cliente"], [["Ana"], ["   "], ["Bia"]])
+    resultado = codigos(diagnosticar(dados))
+    assert "vazio_disfarcado" in resultado
+    assert "espaco_sobrando" not in resultado
+
+
+def test_espaco_invisivel_do_excel_tambem_conta(bronze):
+    dados = bronze(["Cliente"], [["Ana\xa0"], ["Bia"], ["Caio"]])
+    assert problema(diagnosticar(dados), "espaco_sobrando").linhas == (2,)
+
+
+# ---------- de onde vem a repetição (issues #24 e #25) ----------
+
+def test_linha_duplicada_diz_de_qual_linha_e_copia(bronze):
+    dados = bronze(["Cliente", "Valor"],
+                   [["Ana", "100"], ["Bia", "200"], ["Ana", "100"], ["Ana", "100"]])
+    p = problema(diagnosticar(dados), "linha_duplicada")
+    assert p.linhas == (4, 5)  # as duas cópias
+    assert p.descricao == "2 cópias da linha 2"
+
+
+def test_cada_linha_original_vira_um_problema(bronze):
+    dados = bronze(["Cliente"], [["Ana"], ["Bia"], ["Ana"], ["Bia"]])
+    duplicadas = [p for p in diagnosticar(dados) if p.codigo == "linha_duplicada"]
+    assert [(p.descricao, p.linhas) for p in duplicadas] == [
+        ("Cópia da linha 2", (4,)),
+        ("Cópia da linha 3", (5,)),
+    ]
+
+
+def test_nome_repetido_cita_a_outra_coluna_e_a_letra(bronze):
+    """'Valor (R$)' e 'Valor (R$) ' só diferem por um espaço invisível."""
+    dados = bronze(["Data", "Valor (R$)", "Cliente", "Valor (R$) "],
+                   [["05/01/2026", 1.0, "Ana", 2.0]])
+    repetidos = {p.coluna: p.descricao for p in diagnosticar(dados)
+                 if p.codigo == "nome_repetido"}
+    assert repetidos["Valor (R$)"] == "Mesmo nome da coluna 'Valor (R$)·' (coluna D)"
+    assert repetidos["Valor (R$) "] == "Mesmo nome da coluna 'Valor (R$)' (coluna B)"
+
+
+# ---------- linha de TOTAL (issue #26) ----------
+
+def test_linha_de_total_e_apontada(bronze):
+    """A linha TOTAL entra na soma da coluna e dobra o resultado."""
+    dados = bronze(["Data", "Valor"],
+                   [["05/01/2026", 100.0], ["06/01/2026", 50.0], ["TOTAL", 150.0]])
+    p = problema(diagnosticar(dados), "linha_de_total")
+    assert p.linhas == (4,)
+    assert p.dimensao is Dimensao.UNICIDADE
+    assert p.gravidade is Gravidade.ALTA
+
+
+def test_reconhece_subtotal_soma_e_total_geral_em_qualquer_coluna(bronze):
+    dados = bronze(["Região", "Cliente", "Valor"], [
+        ["Sul", "Ana", 10.0],
+        ["Subtotal Sul", None, 10.0],
+        [None, "Soma", 10.0],
+        ["Total geral:", None, 20.0],
+    ])
+    assert problema(diagnosticar(dados), "linha_de_total").linhas == (3, 4, 5)
+
+
+def test_nome_que_so_contem_total_nao_e_linha_de_total(bronze):
+    dados = bronze(["Cliente", "Valor"],
+                   [["Totalmix Ltda", 10.0], ["Ana", 20.0], ["Bia", 30.0]])
+    assert "linha_de_total" not in codigos(diagnosticar(dados))
+
+
+def test_palavra_total_sem_numero_na_linha_nao_e_linha_de_total(bronze):
+    """Um cabeçalho de seção ('Total de clientes por região') não soma nada."""
+    dados = bronze(["Descrição", "Valor"],
+                   [["Total de clientes por região", None], ["Sul", 10.0], ["Norte", 20.0]])
+    assert "linha_de_total" not in codigos(diagnosticar(dados))
+
+
+# ---------- datas em formatos diferentes (issue #5) ----------
+
+def test_datas_fora_do_formato_principal(bronze):
+    dados = bronze(["Data"], [
+        [datetime(2026, 1, 2)], [datetime(2026, 1, 3)], [datetime(2026, 1, 4)],
+        ["15/01/2026"], ["2026-02-03"], [datetime(2026, 1, 5)],
+    ])
+    p = problema(diagnosticar(dados), "data_em_formato_diferente")
+    assert p.coluna == "Data"
+    assert p.linhas == (5, 6)
+    assert p.dimensao is Dimensao.CONSISTENCIA
+    assert p.gravidade is Gravidade.MEDIA
+    assert "data do Excel" in p.descricao  # diz qual é o formato principal
+    assert "'15/01/2026'" in p.descricao
+
+
+def test_formato_principal_pode_ser_texto(bronze):
+    """Num CSV não existe 'data do Excel': o formato mais comum é o principal."""
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["07/01/2026"], ["2026-01-08"]])
+    p = problema(diagnosticar(dados), "data_em_formato_diferente")
+    assert p.linhas == (5,)
+    assert "DD/MM/AAAA" in p.descricao
+
+
+def test_valor_que_nao_e_data_numa_coluna_de_datas(bronze):
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["ontem"],
+                              ["07/01/2026"], ["08/01/2026"]])
+    p = problema(diagnosticar(dados), "valor_nao_data")
+    assert p.linhas == (4,)
+    assert p.dimensao is Dimensao.VALIDADE
+    assert "ontem" in p.descricao
+
+
+def test_coluna_com_um_formato_so_nao_tem_problema(bronze):
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["07/01/2026"]])
+    assert diagnosticar(dados) == []
