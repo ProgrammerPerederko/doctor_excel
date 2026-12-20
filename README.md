@@ -82,6 +82,8 @@ O SQLite guarda cada etapa, com o script de criação versionado em [`src/doctor
 
 Como cada planilha tem colunas diferentes, cada linha é guardada como uma lista JSON na ordem das colunas, e os nomes das colunas ficam à parte.
 
+**O mesmo arquivo nunca é processado duas vezes:** `processar()` calcula o hash SHA-256 do conteúdo antes de ler a planilha. Se o hash já está no banco, devolve o que já foi calculado. Tratar o mesmo arquivo com outras opções gera um tratamento novo, sem duplicar o arquivo.
+
 ## Como rodar
 ```bash
 python -m venv .venv            # depois ative o ambiente
@@ -127,7 +129,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - [x] Fase 2 — Qualidade estrutural
 - [x] Fase 2b — Qualidade de conteúdo
 - [x] Fase 3 — Tratamento (silver)
-- [ ] Fase 4 — Persistência em SQLite
+- [x] Fase 4 — Persistência em SQLite
 - [ ] Fase 5 — Análises e KPIs (gold)
 - [ ] Fase 6 — API + site *(em andamento: falta a tela de resultado, com o download da planilha tratada)*
 - [ ] Fase 7 — Deploy na nuvem

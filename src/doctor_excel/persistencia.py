@@ -10,18 +10,25 @@ quando confirmar (commit) ou desfazer (rollback).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import date
 from importlib.resources import files
 
 import pandas as pd
 
-from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PlanilhaBruta
-from doctor_excel.qualidade import Dimensao, Gravidade, Problema
-from doctor_excel.tratamento import Alteracao, Opcoes, ResultadoTratamento, TipoColuna
+from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PlanilhaBruta, ler_planilha
+from doctor_excel.qualidade import Dimensao, Gravidade, Problema, diagnosticar
+from doctor_excel.tratamento import (
+    Alteracao,
+    Opcoes,
+    ResultadoTratamento,
+    TipoColuna,
+    tratar,
+)
 
 _MARCA_DE_DATA = "$data"
 _DTYPE_POR_TIPO = {TipoColuna.NUMERO: "float64", TipoColuna.DATA: "datetime64[ns]"}
@@ -168,3 +175,58 @@ def carregar_tratamento(conexao: sqlite3.Connection, tratamento_id: int) -> Resu
             "SELECT linha, coluna, antes, depois, motivo FROM alteracoes "
             "WHERE tratamento_id = ? ORDER BY id", (tratamento_id,))]
     return ResultadoTratamento(dados, tipos, alteracoes)
+
+
+# ---------- processamento idempotente ----------
+
+@dataclass
+class Processamento:
+    arquivo_id: int
+    tratamento_id: int
+    problemas: list[Problema]
+    tratamento: ResultadoTratamento
+    reaproveitado: bool  # True quando nada precisou ser calculado de novo
+
+
+def _buscar_id(conexao: sqlite3.Connection, sql: str, parametros: tuple) -> int | None:
+    linha = conexao.execute(sql, parametros).fetchone()
+    return linha[0] if linha else None
+
+
+def processar(conexao: sqlite3.Connection, conteudo: bytes, nome_arquivo: str,
+              opcoes: Opcoes | None = None) -> Processamento:
+    """Lê, diagnostica, trata e guarda, sem nunca processar a mesma coisa duas vezes.
+
+    - O arquivo é identificado pelo hash SHA-256 do conteúdo, calculado ANTES de
+      ler a planilha: se o hash já está no banco, nem lê o arquivo de novo.
+    - O tratamento é identificado por arquivo + opções: tratar o mesmo arquivo
+      com outras opções é um processamento novo.
+    - Tudo roda numa transação (`with conexao`): se algo der erro no meio,
+      nada fica salvo pela metade.
+    """
+    opcoes = opcoes or Opcoes()
+    hash_sha256 = hashlib.sha256(conteudo).hexdigest()
+    with conexao:
+        arquivo_id = _buscar_id(conexao, "SELECT id FROM arquivos WHERE hash_sha256 = ?",
+                                (hash_sha256,))
+        arquivo_novo = arquivo_id is None
+        if arquivo_novo:
+            planilha = ler_planilha(conteudo, nome_arquivo)
+            arquivo_id = salvar_arquivo(conexao, planilha)
+            salvar_problemas(conexao, arquivo_id, diagnosticar(planilha.dados))
+
+        tratamento_id = _buscar_id(
+            conexao, "SELECT id FROM tratamentos WHERE arquivo_id = ? AND opcoes = ?",
+            (arquivo_id, opcoes_em_json(opcoes)))
+        tratamento_novo = tratamento_id is None
+        if tratamento_novo:
+            resultado = tratar(carregar_bronze(conexao, arquivo_id), opcoes)
+            tratamento_id = salvar_tratamento(conexao, arquivo_id, opcoes, resultado)
+
+    return Processamento(
+        arquivo_id=arquivo_id,
+        tratamento_id=tratamento_id,
+        problemas=carregar_problemas(conexao, arquivo_id),
+        tratamento=carregar_tratamento(conexao, tratamento_id),
+        reaproveitado=not (arquivo_novo or tratamento_novo),
+    )
