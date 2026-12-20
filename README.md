@@ -80,7 +80,7 @@ planilha ──► bronze ──────────► qualidade ──► 
 | `papeis.py` | o que cada coluna representa (data de entrega, frete, cliente...) |
 | `areas.py` | de que área é a planilha (logística, vendas) |
 | `indicadores.py` | camada gold: catálogo de KPIs por área e sugestões |
-| `api.py` + `web/` | API (FastAPI) e site |
+| `api.py` + `web/` | API (FastAPI): `/diagnostico`, `/tratamento`, `/tratamento/download`; e o site |
 
 ### Banco de dados
 O SQLite guarda cada etapa, com o script de criação versionado em [`src/doctor_excel/sql/schema.sql`](src/doctor_excel/sql/schema.sql):
@@ -165,7 +165,9 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - **Skill para o Claude Code** em `.claude/skills/analise-dados-avancada`, com o fluxo de análise de dados usado no projeto.
 
 ## Segurança
-- O arquivo enviado é lido em memória e descartado: nada fica salvo no servidor.
+- O **diagnóstico** (`/diagnostico`) lê o arquivo em memória e descarta: nada fica salvo.
+- O **tratamento** (`/tratamento`) guarda o arquivo, a versão tratada e as alterações no SQLite (`data/`, ou o caminho em `DOCTOR_EXCEL_BANCO`), para não reprocessar o mesmo arquivo. O prazo para apagar esses dados está na issue #68, a resolver antes do deploy público.
+- A API não expõe ids do banco: o download reenvia o arquivo em vez de pedir por um número, para ninguém baixar a planilha de outra pessoa trocando o número no endereço (IDOR).
 - Uploads acima de 10 MB são recusados antes de serem lidos por inteiro.
 - Planilhas que ficam grandes demais ao descompactar (bomba zip) são recusadas.
 - Nomes de coluna e de arquivo aparecem no site sempre como texto, nunca como HTML (evita XSS).

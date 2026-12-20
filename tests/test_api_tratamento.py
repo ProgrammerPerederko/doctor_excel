@@ -1,5 +1,6 @@
 """API de tratamento: KPIs, sugestões e download."""
 import io
+import re
 import sqlite3
 
 import pytest
@@ -105,8 +106,10 @@ def test_download_em_csv(cliente):
 def test_nome_do_arquivo_baixado_e_limpo(cliente):
     """Aspas e ponto e vírgula no nome quebrariam o cabeçalho HTTP do download."""
     resposta = cliente.post("/tratamento/download?formato=csv",
-                            files={"arquivo": ('ven"das;x.csv', CSV)})
-    assert 'filename="ven_das_x_tratado.csv"' in resposta.headers["content-disposition"]
+                            files={"arquivo": ('ven"das;x\r\n.csv', CSV)})
+    cabecalho = resposta.headers["content-disposition"]
+    nome = re.fullmatch(r'attachment; filename="(.+)"', cabecalho).group(1)
+    assert re.fullmatch(r"[\w-]+_tratado\.csv", nome)  # só letra, número, - e _
 
 
 def test_formato_desconhecido_e_recusado(cliente):
