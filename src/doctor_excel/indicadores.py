@@ -50,11 +50,20 @@ class Indicador:
     detalhe: tuple[tuple[str, float | int], ...] = ()  # (rótulo, valor): por mês, ranking
 
 
+@dataclass(frozen=True)
+class Sugestao:
+    """Um KPI da área que a planilha quase permite calcular."""
+    nome: str
+    o_que_mede: str
+    faltam: tuple[str, ...]  # um item por coluna que falta; alternativas unidas por "ou"
+
+
 @dataclass
 class Relatorio:
     area: AreaIdentificada | None
     papeis: dict[str, Papel]
     indicadores: list[Indicador] = field(default_factory=list)
+    sugestoes: list[Sugestao] = field(default_factory=list)
 
 
 class Contexto:
@@ -221,6 +230,16 @@ def _otd(d, prevista, entrega):
     return Calculo(_arredondar(no_prazo.mean() * 100), "%")
 
 
+def _otif(d, prevista, entrega, quantidade, entregue):
+    feitas = _entregues(d, prevista, entrega)
+    feitas = feitas[feitas[quantidade].notna() & feitas[entregue].notna()]
+    if feitas.empty:
+        return None
+    no_prazo = _dias(feitas[entrega], feitas[prevista]) <= 0
+    completa = feitas[entregue] >= feitas[quantidade]
+    return Calculo(_arredondar((no_prazo & completa).mean() * 100), "%")
+
+
 def _atrasadas(d, prevista, entrega):
     feitas = _entregues(d, prevista, entrega)
     return Calculo(int((_dias(feitas[entrega], feitas[prevista]) > 0).sum()), "entregas")
@@ -283,6 +302,13 @@ CATALOGO: list[DefinicaoKpi] = [
         "principal indicador de nível de serviço da logística.",
         "entregas com data de entrega ≤ data prevista ÷ entregas realizadas × 100",
         _PREVISTA_E_ENTREGA, _otd),
+    DefinicaoKpi(
+        "OTIF (no prazo e completo)", L,
+        "On Time In Full: a porcentagem de entregas feitas até a data prevista E "
+        "completas, com toda a quantidade pedida. É mais exigente que o OTD: uma entrega "
+        "no prazo, mas faltando itens, não conta.",
+        "entregas no prazo e com quantidade entregue ≥ pedida ÷ entregas realizadas × 100",
+        (*_PREVISTA_E_ENTREGA, (P.QUANTIDADE,), (P.QUANTIDADE_ENTREGUE,)), _otif),
     DefinicaoKpi(
         "Entregas atrasadas", L, "Quantas entregas chegaram depois da data prevista.",
         "contagem de entregas com data de entrega > data prevista",
@@ -465,11 +491,35 @@ def _chave(indicador: Indicador) -> tuple:
 def gerar_relatorio(resultado: ResultadoTratamento) -> Relatorio:
     contexto = Contexto(resultado)
     area = identificar_area(contexto.papeis)
+    da_area = kpis_da_area(contexto, area)
     return Relatorio(
         area=area,
         papeis=contexto.papeis,
-        indicadores=_sem_repeticao(kpis_gerais(contexto), kpis_da_area(contexto, area)),
+        indicadores=_sem_repeticao(kpis_gerais(contexto), da_area),
+        sugestoes=sugestoes_da_area(contexto, area, da_area),
     )
+
+
+def sugestoes_da_area(contexto: Contexto, area: AreaIdentificada | None,
+                      calculados: list[Indicador]) -> list[Sugestao]:
+    """KPIs do catálogo da área que faltam colunas para calcular, e quais colunas."""
+    if area is None:
+        return []
+    ja_calculados = {i.nome for i in calculados}
+    sugestoes: dict[str, Sugestao] = {}
+    for definicao in (d for d in CATALOGO if d.area is area.area):
+        if _colunas_para(contexto, definicao) is not None:
+            continue  # dá para calcular
+        if any(contexto.coluna(papel) for papel in definicao.exceto_se):
+            continue  # existe outra versão desse KPI para esta planilha
+        nome = definicao.nome.replace("{grupo}", definicao.precisa[-1][0].value)
+        if nome in ja_calculados or nome in sugestoes:
+            continue
+        faltam = tuple(" ou ".join(papel.value for papel in grupo)
+                       for grupo in definicao.precisa
+                       if not any(contexto.coluna(papel) for papel in grupo))
+        sugestoes[nome] = Sugestao(nome, definicao.o_que_mede, faltam)
+    return list(sugestoes.values())
 
 
 def _sem_repeticao(gerais: list[Indicador], da_area: list[Indicador]) -> list[Indicador]:
