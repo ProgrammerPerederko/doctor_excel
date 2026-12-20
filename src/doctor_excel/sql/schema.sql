@@ -1,0 +1,71 @@
+-- Banco do Doctor Excel (SQLite).
+--
+-- Cada planilha tem colunas diferentes, então os dados não viram colunas SQL:
+-- cada linha é guardada como uma LISTA JSON, na ordem das colunas, e os nomes
+-- das colunas ficam à parte. Lista (e não {"coluna": valor}) porque a planilha
+-- pode ter duas colunas com o mesmo nome.
+--
+-- Datas vão no JSON como {"$data": "2026-01-05T00:00:00"} para voltarem como data.
+
+PRAGMA foreign_keys = ON;
+
+-- Um registro por arquivo enviado. O hash SHA-256 identifica o conteúdo:
+-- o mesmo arquivo, mesmo com outro nome, tem o mesmo hash.
+CREATE TABLE IF NOT EXISTS arquivos (
+    id              INTEGER PRIMARY KEY,
+    hash_sha256     TEXT    NOT NULL UNIQUE,
+    nome            TEXT    NOT NULL,
+    linha_cabecalho INTEGER NOT NULL,
+    ingerido_em     TEXT    NOT NULL,   -- ISO 8601, em UTC
+    colunas         TEXT    NOT NULL    -- lista JSON com os nomes, na ordem
+);
+
+-- Camada bronze: o dado exatamente como veio, uma linha por linha da planilha.
+CREATE TABLE IF NOT EXISTS linhas_bronze (
+    arquivo_id   INTEGER NOT NULL REFERENCES arquivos (id) ON DELETE CASCADE,
+    linha_origem INTEGER NOT NULL,      -- linha no Excel original
+    valores      TEXT    NOT NULL,      -- lista JSON, na ordem de arquivos.colunas
+    PRIMARY KEY (arquivo_id, linha_origem)
+);
+
+-- Diagnóstico: um registro por problema encontrado.
+CREATE TABLE IF NOT EXISTS problemas (
+    id         INTEGER PRIMARY KEY,
+    arquivo_id INTEGER NOT NULL REFERENCES arquivos (id) ON DELETE CASCADE,
+    codigo     TEXT    NOT NULL,        -- ex.: linha_duplicada
+    descricao  TEXT    NOT NULL,
+    dimensao   TEXT    NOT NULL,        -- completude, unicidade, validade...
+    gravidade  TEXT    NOT NULL,        -- alta, media, baixa
+    coluna     TEXT,                    -- NULL quando o problema é da linha inteira
+    linhas     TEXT    NOT NULL         -- lista JSON com as linhas do Excel
+);
+
+-- Um tratamento é um arquivo tratado com um conjunto de opções.
+-- O mesmo arquivo pode ser tratado com opções diferentes (ex.: com e sem outliers).
+CREATE TABLE IF NOT EXISTS tratamentos (
+    id         INTEGER PRIMARY KEY,
+    arquivo_id INTEGER NOT NULL REFERENCES arquivos (id) ON DELETE CASCADE,
+    opcoes     TEXT    NOT NULL,        -- objeto JSON com as opções usadas
+    colunas    TEXT    NOT NULL,        -- lista JSON de {"nome", "tipo"}, na ordem
+    UNIQUE (arquivo_id, opcoes)
+);
+
+-- Camada silver: os dados tratados.
+CREATE TABLE IF NOT EXISTS linhas_silver (
+    tratamento_id INTEGER NOT NULL REFERENCES tratamentos (id) ON DELETE CASCADE,
+    posicao       INTEGER NOT NULL,     -- ordem da linha nos dados tratados
+    linha_origem  INTEGER NOT NULL,     -- linha no Excel original (linhagem)
+    valores       TEXT    NOT NULL,
+    PRIMARY KEY (tratamento_id, posicao)
+);
+
+-- Registro de alterações: tudo o que o tratamento mudou.
+CREATE TABLE IF NOT EXISTS alteracoes (
+    id            INTEGER PRIMARY KEY,
+    tratamento_id INTEGER NOT NULL REFERENCES tratamentos (id) ON DELETE CASCADE,
+    linha         INTEGER,              -- NULL quando a alteração é no cabeçalho
+    coluna        TEXT,                 -- NULL quando é na linha inteira
+    antes         TEXT,                 -- valor JSON
+    depois        TEXT,                 -- valor JSON
+    motivo        TEXT    NOT NULL
+);

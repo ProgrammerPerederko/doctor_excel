@@ -4,6 +4,7 @@ Os testes usam banco em memória (":memory:"): é rápido, não deixa arquivo
 para trás e cada teste começa com um banco vazio.
 """
 import sqlite3
+from dataclasses import replace
 from datetime import datetime
 
 import pandas as pd
@@ -23,11 +24,11 @@ from doctor_excel.qualidade import diagnosticar
 from doctor_excel.tratamento import Opcoes, tratar
 
 CSV = (
-    "Data;Cliente;Valor\n"
-    "05/01/2026;Ana ;R$ 100,00\n"
-    "06/01/2026;Bia;N/A\n"
-    "05/01/2026;Ana ;R$ 100,00\n"
-).encode("utf-8")
+    b"Data;Cliente;Valor\n"
+    b"05/01/2026;Ana ;R$ 100,00\n"
+    b"06/01/2026;Bia;N/A\n"
+    b"05/01/2026;Ana ;R$ 100,00\n"
+)
 
 
 @pytest.fixture
@@ -62,16 +63,14 @@ def test_bronze_volta_igual_ao_que_foi_salvo(conexao, planilha):
 def test_colunas_com_o_mesmo_nome_sobrevivem(conexao, bronze):
     """Por isso cada linha é guardada como lista, e não como {"coluna": valor}."""
     dados = bronze(["Valor", "Valor"], [[1.0, 2.0], [3.0, 4.0]])
-    planilha = ler_planilha(CSV, "x.csv")
-    planilha.dados = dados
+    planilha = replace(ler_planilha(CSV, "x.csv"), dados=dados)
     arquivo_id = salvar_arquivo(conexao, planilha)
     pd.testing.assert_frame_equal(carregar_bronze(conexao, arquivo_id), dados)
 
 
 def test_datas_e_vazios_mantem_o_tipo(conexao, bronze):
     dados = bronze(["Data", "Valor"], [[datetime(2026, 1, 5), None], ["ontem", 10.5]])
-    planilha = ler_planilha(CSV, "x.csv")
-    planilha.dados = dados
+    planilha = replace(ler_planilha(CSV, "x.csv"), dados=dados)
     carregado = carregar_bronze(conexao, salvar_arquivo(conexao, planilha))
     assert carregado["Data"].iloc[0] == datetime(2026, 1, 5)
     assert carregado["Valor"].iloc[0] is None
