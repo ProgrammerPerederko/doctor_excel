@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import pandas as pd
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -171,30 +171,60 @@ OpcoesDoFormulario = Annotated[Opcoes, Depends(opcoes_do_formulario)]
 
 # ---------- proteção do upload ----------
 
-@app.middleware("http")
-async def barrar_corpo_grande(request: Request, call_next):
-    """Primeira barreira: se o navegador já avisa um tamanho acima do limite
-    (cabeçalho Content-Length), recusa antes de receber o arquivo.
+class LimiteDeCorpo:
+    """Middleware ASGI que barra corpos acima do limite, de duas formas:
 
-    Não é suficiente sozinha (o cabeçalho pode faltar), por isso a rota também
-    conta os bytes. Em produção, o servidor na frente da API (nginx, plataforma
-    de nuvem) deve ter o próprio limite de tamanho.
+    1. Se o cabeçalho Content-Length já avisa um tamanho acima do limite, recusa
+       antes de receber qualquer byte.
+    2. Senão (o cabeçalho pode faltar, como num envio "chunked", ou mentir), conta os
+       bytes à medida que chegam e interrompe assim que passam do limite.
+
+    Na forma 2, o erro é um HTTPException: o FastAPI o deixa passar mesmo de dentro da
+    leitura do formulário, e a resposta sai como 413.
     """
-    tamanho = request.headers.get("content-length")
-    if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART:
-        return JSONResponse(status_code=413, content={"detail": "Arquivo maior que 10 MB"})
-    return await call_next(request)
+
+    def __init__(self, app, maximo: int):
+        self.app = app
+        self.maximo = maximo
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        cabecalhos = dict(scope["headers"])
+        declarado = cabecalhos.get(b"content-length", b"")
+        if declarado.isdigit() and int(declarado) > self.maximo:
+            resposta = JSONResponse(status_code=413, content={"detail": MENSAGEM_ARQUIVO_GRANDE})
+            return await resposta(scope, receive, send)
+
+        recebido = 0
+
+        async def receber_contando():
+            nonlocal recebido
+            mensagem = await receive()
+            if mensagem["type"] == "http.request":
+                recebido += len(mensagem.get("body", b""))
+                if recebido > self.maximo:
+                    raise HTTPException(status_code=413, detail=MENSAGEM_ARQUIVO_GRANDE)
+            return mensagem
+
+        await self.app(scope, receber_contando, send)
+
+
+MENSAGEM_ARQUIVO_GRANDE = "Arquivo maior que 10 MB"
+app.add_middleware(LimiteDeCorpo, maximo=TAMANHO_MAXIMO_BYTES + FOLGA_MULTIPART)
 
 
 async def ler_com_limite(arquivo: UploadFile) -> bytes:
     """Lê em blocos e para assim que passa do limite, em vez de carregar tudo
-    na memória para só depois comparar o tamanho."""
+    na memória para só depois comparar o tamanho. É a última barreira: o
+    LimiteDeCorpo já mede o corpo inteiro, e esta mede só o arquivo."""
     partes: list[bytes] = []
     total = 0
     while bloco := await arquivo.read(TAMANHO_BLOCO):
         total += len(bloco)
         if total > TAMANHO_MAXIMO_BYTES:
-            raise HTTPException(status_code=413, detail="Arquivo maior que 10 MB")
+            raise HTTPException(status_code=413, detail=MENSAGEM_ARQUIVO_GRANDE)
         partes.append(bloco)
     return b"".join(partes)
 
