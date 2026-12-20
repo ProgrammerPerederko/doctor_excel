@@ -1,4 +1,5 @@
 """Exportação da silver: a planilha tratada que a pessoa baixa."""
+import csv
 import io
 from datetime import datetime
 
@@ -56,9 +57,10 @@ def test_aba_de_alteracoes_tambem_e_protegida(bronze):
 
 def test_csv_no_padrao_brasileiro_com_formulas_neutralizadas(bronze):
     texto = exportar_csv(_resultado(bronze)).decode("utf-8-sig")
-    linhas = texto.splitlines()
-    assert linhas[0] == "Cliente;Valor;Data;Linha no arquivo original"
-    assert linhas[1].startswith("'=HYPERLINK")  # o ' impede o Excel de rodar a fórmula
-    assert "'@SOMA" in linhas[2]
-    assert ";10,00;05/01/2026;" in linhas[1]  # vírgula decimal e data DD/MM/AAAA
-    assert ";-5,00;" in linhas[2]  # negativo de verdade não leva '
+    # lê o CSV como o Excel leria: campo por campo, respeitando as aspas
+    cabecalho, primeira, segunda, _ = list(csv.reader(io.StringIO(texto), delimiter=";"))
+    assert cabecalho == ["Cliente", "Valor", "Data", "Linha no arquivo original"]
+    assert primeira[0] == "'" + PERIGOSO  # o ' impede o Excel de rodar a fórmula
+    assert segunda[0] == "'@SOMA(A1:A9)"
+    assert primeira[1:3] == ["10,00", "05/01/2026"]  # vírgula decimal e data DD/MM/AAAA
+    assert segunda[1] == "-5,00"  # negativo de verdade não leva '
