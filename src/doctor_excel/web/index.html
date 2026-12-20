@@ -22,7 +22,7 @@
     <div class="conta">
       <span id="conta-logada" class="conta-logada" hidden>
         <span class="conta-avatar" aria-hidden="true"></span>
-        <span id="conta-email" class="conta-email"></span>
+        <button type="button" id="conta-email" class="conta-email" data-acao="ir-conta" title="Minha conta"></button>
         <button type="button" class="link-botao" data-acao="sair">Sair</button>
       </span>
       <button type="button" id="conta-entrar" class="link-botao" data-acao="ir-entrar" hidden>Entrar</button>
@@ -72,6 +72,11 @@
             </span>
             <span id="entrada-dica" class="suave" hidden>Pelo menos 8 caracteres. Evite senhas comuns, como 12345678.</span>
           </label>
+          <label class="aceite" id="entrada-aceite-caixa" hidden>
+            <input id="entrada-aceite" name="aceite_termos" type="checkbox">
+            <span>Tenho 18 anos ou mais e li e aceito os <a href="/termos-de-uso" target="_blank" rel="noopener">Termos de uso</a>
+              e a <a href="/politica-de-privacidade" target="_blank" rel="noopener">Política de privacidade</a>.</span>
+          </label>
           <p id="entrada-erro" class="mensagem-erro" role="alert" hidden></p>
           <button type="submit" id="entrada-enviar" class="botao botao-primario">Entrar</button>
         </form>
@@ -80,6 +85,38 @@
         <button type="button" class="botao botao-secundario" data-acao="sem-conta">Continuar sem conta</button>
         <p class="suave centro">Sem conta, tudo funciona igual: diagnóstico, tratamento e download.</p>
       </div>
+    </section>
+
+    <!-- Minha conta -->
+    <section id="tela-conta" class="tela" hidden aria-labelledby="titulo-conta">
+      <div>
+        <h1 id="titulo-conta">Minha conta</h1>
+        <p class="suave">Conta de <strong id="conta-tela-email"></strong> · <span id="conta-tela-status"></span></p>
+      </div>
+
+      <section class="cartao bloco-conta" aria-labelledby="titulo-baixar">
+        <h2 id="titulo-baixar">Baixar meus dados</h2>
+        <p class="suave">Um arquivo com tudo o que guardamos sobre a sua conta: e-mail, datas, aceite dos termos,
+          sessões e histórico.</p>
+        <button type="button" class="botao botao-secundario" data-acao="baixar-dados">Baixar meus dados (.json)</button>
+      </section>
+
+      <section class="cartao bloco-conta perigo" aria-labelledby="titulo-excluir">
+        <h2 id="titulo-excluir">Excluir minha conta</h2>
+        <p class="suave">Apaga na hora a conta, o histórico e todas as sessões. Não dá para desfazer.
+          As planilhas tratadas não ficam ligadas à conta e somem sozinhas no prazo de retenção.</p>
+        <form id="form-excluir" class="form-excluir" novalidate>
+          <label class="campo">
+            <span>Confirme com a sua senha</span>
+            <input id="excluir-senha" type="password" autocomplete="current-password" maxlength="128" required>
+          </label>
+          <p id="excluir-erro" class="mensagem-erro" role="alert" hidden></p>
+          <button type="submit" class="botao botao-perigo">Excluir minha conta</button>
+        </form>
+      </section>
+
+      <p class="suave">Outros pedidos sobre os seus dados (correção, informação): veja a
+        <a href="/politica-de-privacidade">Política de privacidade</a>.</p>
     </section>
 
     <!-- Histórico -->
@@ -239,5 +276,10 @@
       </section>
     </section>
   </main>
+  <footer class="rodape">
+    <a href="/termos-de-uso">Termos de uso</a>
+    <a href="/politica-de-privacidade">Política de privacidade</a>
+    <a href="https://github.com/ProgrammerPerederko/doctor_excel" rel="noopener">Código-fonte</a>
+  </footer>
 </body>
 </html>

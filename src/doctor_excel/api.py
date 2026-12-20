@@ -7,6 +7,8 @@ e para os testes.
 """
 from __future__ import annotations
 
+import html
+import json
 import math
 import os
 import re
@@ -15,14 +17,14 @@ import time
 from collections import Counter, deque
 from collections.abc import Iterator
 from dataclasses import asdict
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -40,7 +42,9 @@ from doctor_excel.contas import (
     criar_conta,
     criar_link_de_confirmacao,
     criar_sessao,
+    dados_da_conta,
     encerrar_sessao,
+    excluir_conta,
     normalizar_email,
     usuario_da_sessao,
 )
@@ -463,6 +467,20 @@ class CredenciaisEntrada(BaseModel):
     senha: str
 
 
+class CadastroEntrada(CredenciaisEntrada):
+    aceite_termos: bool = False
+
+
+class SenhaEntrada(BaseModel):
+    senha: str
+
+
+# Versão dos Termos de uso e da Política de privacidade. Mudou o texto? Mude a versão:
+# o aceite de cada conta fica registrado com a versão que a pessoa leu.
+TERMOS_VERSAO = "2026-12-20"
+TERMOS_DATA = "20/12/2026"
+
+
 class ContaSaida(BaseModel):
     email: str
     confirmado: bool
@@ -508,10 +526,13 @@ def _gravar_sessao(resposta: Response, request: Request, token: str) -> None:
 # As rotas de conta são "def", e não "async def": o FastAPI já as roda numa thread,
 # então o Argon2 (lento de propósito) não trava o servidor. Ver a issue #75.
 @app.post("/contas", status_code=201, response_model=ContaSaida)
-def cadastrar(dados: CredenciaisEntrada, request: Request, response: Response,
+def cadastrar(dados: CadastroEntrada, request: Request, response: Response,
               conexao: Conexao) -> ContaSaida:
+    if not dados.aceite_termos:
+        raise HTTPException(status_code=422, detail="Para criar a conta, aceite os Termos de uso "
+                                                    "e a Política de privacidade.")
     try:
-        usuario = criar_conta(conexao, dados.email, dados.senha)
+        usuario = criar_conta(conexao, dados.email, dados.senha, TERMOS_VERSAO)
     except ContaJaExiste as erro:
         raise HTTPException(status_code=409, detail=str(erro)) from erro
     except ErroDeConta as erro:
@@ -579,6 +600,77 @@ def sair(request: Request, conexao: Conexao) -> Response:
     resposta = Response(status_code=204)
     resposta.delete_cookie(COOKIE_DA_SESSAO, path="/", httponly=True, samesite="lax")
     return resposta
+
+
+# ---------- direitos do titular (LGPD, art. 18) ----------
+
+@app.get("/contas/eu/dados")
+def baixar_meus_dados(request: Request, conexao: Conexao) -> Response:
+    """Tudo o que guardamos sobre a conta, num arquivo JSON (acesso e portabilidade)."""
+    usuario = _usuario_logado(request, conexao)
+    dados = {
+        "gerado_em": datetime.now(UTC).isoformat(),
+        "sobre": "Dados da sua conta no Doctor Excel (LGPD, art. 18). As planilhas tratadas "
+                 "não ficam ligadas à conta e são apagadas automaticamente no prazo de "
+                 f"{RETENCAO_DIAS} dias.",
+        **dados_da_conta(conexao, usuario.id),
+        "historico": [asdict(item) for item in listar(conexao, usuario.id)],
+    }
+    return Response(
+        content=json.dumps(dados, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="meus-dados-doctor-excel.json"',
+                 "Cache-Control": "no-store"})
+
+
+@app.delete("/contas/eu", status_code=204)
+def excluir_minha_conta(dados: SenhaEntrada, request: Request, conexao: Conexao) -> Response:
+    """Apaga a conta e tudo o que está ligado a ela. Pede a senha de novo: quem pegou o
+    computador aberto, ou uma sessão roubada, não consegue apagar a conta sozinho."""
+    usuario = _usuario_logado(request, conexao)
+    if segundos := tentativas_de_login.bloqueado(usuario.email):
+        raise HTTPException(status_code=429, headers={"Retry-After": str(segundos)},
+                            detail="Muitas tentativas. Tente de novo mais tarde.")
+    if autenticar(conexao, usuario.email, dados.senha) is None:
+        tentativas_de_login.registrar(usuario.email)
+        raise HTTPException(status_code=401, detail="Senha incorreta.")
+    excluir_conta(conexao, usuario.id)
+    resposta = Response(status_code=204)
+    resposta.delete_cookie(COOKIE_DA_SESSAO, path="/", httponly=True, samesite="lax")
+    return resposta
+
+
+# ---------- termos e política ----------
+
+PASTA_PAGINAS = Path(__file__).parent / "paginas"
+
+
+def _contato_de_privacidade() -> str:
+    return (os.environ.get("DOCTOR_EXCEL_CONTATO_PRIVACIDADE")
+            or "(contato não configurado: defina DOCTOR_EXCEL_CONTATO_PRIVACIDADE)")
+
+
+def _pagina(arquivo: str, titulo: str) -> HTMLResponse:
+    """Monta a página com os valores da configuração. Cada valor passa pelo html.escape:
+    o contato vem de uma variável de ambiente e não pode virar HTML."""
+    valores = {"versao": TERMOS_VERSAO, "data": TERMOS_DATA,
+               "contato": _contato_de_privacidade(), "retencao_dias": str(RETENCAO_DIAS)}
+    conteudo = (PASTA_PAGINAS / arquivo).read_text("utf-8")
+    for chave, valor in valores.items():
+        conteudo = conteudo.replace("{{" + chave + "}}", html.escape(valor))
+    pagina = (PASTA_PAGINAS / "_modelo.html").read_text("utf-8")
+    pagina = pagina.replace("{{titulo}}", html.escape(titulo)).replace("{{conteudo}}", conteudo)
+    return HTMLResponse(pagina)
+
+
+@app.get("/politica-de-privacidade", response_class=HTMLResponse)
+def politica_de_privacidade() -> HTMLResponse:
+    return _pagina("politica-de-privacidade.html", "Política de privacidade")
+
+
+@app.get("/termos-de-uso", response_class=HTMLResponse)
+def termos_de_uso() -> HTMLResponse:
+    return _pagina("termos-de-uso.html", "Termos de uso")
 
 
 # ---------- histórico ----------

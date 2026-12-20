@@ -90,14 +90,19 @@ def _validar(email: str, senha: str) -> None:
         raise SenhaFraca("Essa senha é muito comum. Escolha outra.")
 
 
-def criar_conta(conexao: sqlite3.Connection, email: str, senha: str) -> Usuario:
+def criar_conta(conexao: sqlite3.Connection, email: str, senha: str,
+                termos_versao: str | None = None) -> Usuario:
+    """Cria a conta. termos_versao: a versão dos Termos e da Política que a pessoa aceitou."""
     email = normalizar_email(email)
     _validar(email, senha)
+    agora = _agora().isoformat()
     try:
         with conexao:
             cursor = conexao.execute(
-                "INSERT INTO usuarios (email, senha_hash, criado_em) VALUES (?, ?, ?)",
-                (email, _HASHER.hash(senha), _agora().isoformat()))
+                "INSERT INTO usuarios (email, senha_hash, criado_em, termos_versao, "
+                "termos_aceitos_em) VALUES (?, ?, ?, ?, ?)",
+                (email, _HASHER.hash(senha), agora, termos_versao,
+                 agora if termos_versao else None))
     except sqlite3.IntegrityError as erro:  # o UNIQUE do e-mail
         raise ContaJaExiste("Já existe uma conta com esse e-mail.") from erro
     return Usuario(cursor.lastrowid, email)
@@ -215,3 +220,28 @@ def apagar_contas_nao_confirmadas(conexao: sqlite3.Connection) -> int:
         cursor = conexao.execute(
             "DELETE FROM usuarios WHERE email_confirmado_em IS NULL AND criado_em < ?", (limite,))
     return cursor.rowcount
+
+
+# ---------- direitos do titular (LGPD, art. 18) ----------
+
+def excluir_conta(conexao: sqlite3.Connection, usuario_id: int) -> None:
+    """Apaga a conta. O ON DELETE CASCADE leva junto sessões, links e histórico."""
+    with conexao:
+        conexao.execute("PRAGMA foreign_keys = ON")
+        conexao.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
+
+
+def dados_da_conta(conexao: sqlite3.Connection, usuario_id: int) -> dict:
+    """Tudo o que guardamos sobre a conta, para a pessoa baixar. Fica de fora só o que
+    não é informação sobre ela e seria perigoso entregar: o hash da senha e os tokens."""
+    email, criado_em, confirmado_em, versao, aceito_em = conexao.execute(
+        "SELECT email, criado_em, email_confirmado_em, termos_versao, termos_aceitos_em "
+        "FROM usuarios WHERE id = ?", (usuario_id,)).fetchone()
+    sessoes = conexao.execute(
+        "SELECT criada_em, expira_em FROM sessoes WHERE usuario_id = ? ORDER BY criada_em",
+        (usuario_id,)).fetchall()
+    return {
+        "conta": {"email": email, "criado_em": criado_em, "email_confirmado_em": confirmado_em,
+                  "termos_versao": versao, "termos_aceitos_em": aceito_em},
+        "sessoes": [{"criada_em": c, "expira_em": e} for c, e in sessoes],
+    }
