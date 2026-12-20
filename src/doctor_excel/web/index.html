@@ -22,6 +22,12 @@
   </header>
 
   <main>
+    <div class="barra-voltar">
+      <button type="button" class="voltar" data-acao="voltar" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Voltar
+      </button>
+    </div>
+
     <!-- 1. Envio -->
     <section id="tela-envio" class="tela">
       <div class="hero">
@@ -124,7 +130,6 @@
           <p class="suave" id="res-meta"></p>
         </div>
         <div class="acoes">
-          <button class="botao botao-secundario" data-acao="voltar-diagnostico">Voltar ao diagnóstico</button>
           <button class="botao botao-secundario" data-acao="baixar" data-formato="csv">Baixar CSV</button>
           <button class="botao botao-primario" data-acao="baixar" data-formato="xlsx">Baixar Excel tratado</button>
         </div>
