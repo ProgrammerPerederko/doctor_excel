@@ -119,3 +119,27 @@ def test_sair_encerra_a_sessao(conexao):
     token = criar_sessao(conexao, usuario)
     encerrar_sessao(conexao, token)
     assert usuario_da_sessao(conexao, token) is None
+
+
+@pytest.mark.parametrize("email", ["ana@exemplo.com", "ana.souza+nf@empresa.com.br", "a@b.co"])
+def test_emails_validos(conexao, email):
+    assert criar_conta(conexao, email, SENHA).email == email
+
+
+@pytest.mark.parametrize("email", ["ana", "ana@", "@exemplo.com", "ana@exemplo", "ana@@exemplo.com",
+                                   "ana@exemplo..com", "ana@.exemplo.com", "ana@exemplo.com.",
+                                   "ana @exemplo.com"])
+def test_emails_invalidos(conexao, email):
+    with pytest.raises(EmailInvalido):
+        criar_conta(conexao, email, SENHA)
+
+
+def test_validar_email_nao_trava_com_entrada_maliciosa():
+    """ReDoS (alerta do CodeQL): uma regex ambígua leva tempo polinomial em entradas
+    como '!@!.' seguido de muitos '!.'. A regex nova não tem ambiguidade."""
+    import time
+
+    ataque = "!@!." + "!." * 50_000 + "@"
+    inicio = time.perf_counter()
+    assert contas._EMAIL.match(ataque) is None
+    assert time.perf_counter() - inicio < 0.1
