@@ -293,3 +293,16 @@ td:first-child { white-space: nowrap; }
   .conta-email { display: none; }
   .entrada { padding: var(--espaco-24); }
 }
+
+/* ---------- aviso da conta ---------- */
+.aviso-conta { display: flex; align-items: center; gap: var(--espaco-12); margin-bottom: var(--espaco-24);
+  padding: var(--espaco-12) var(--espaco-16); border-radius: var(--raio-md);
+  background: var(--cor-media-suave); color: var(--cor-sobre-media); border: 1px solid #F3DC9B; }
+.aviso-conta.sucesso { background: var(--cor-primaria-suave); color: var(--cor-primaria); border-color: #BFE3D3; }
+.aviso-conta[hidden] { display: none; }
+.aviso-conta p { margin: 0; flex: 1; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.fechar-aviso { border: 0; background: none; padding: var(--espaco-4); border-radius: var(--raio-sm); cursor: pointer;
+  color: inherit; display: grid; place-items: center; }
+.fechar-aviso svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.fechar-aviso:hover { background: rgb(0 0 0 / .06); }
+.fechar-aviso:focus-visible { outline: 2px solid var(--cor-primaria); }

@@ -146,6 +146,11 @@ for sugestao in relatorio.sugestoes:
 | `DOCTOR_EXCEL_BANCO` | `data/doctor_excel.sqlite` | onde fica o banco SQLite |
 | `DOCTOR_EXCEL_ENVIOS_POR_MINUTO` | `20` | quantos envios cada IP pode fazer por minuto |
 | `DOCTOR_EXCEL_RETENCAO_DIAS` | `7` | depois de quantos dias as planilhas tratadas são apagadas |
+| `DOCTOR_EXCEL_URL_PUBLICA` | `http://127.0.0.1:8000` | endereço do site, usado no link de confirmação do e-mail. **Em produção, é obrigatório trocar.** |
+| `DOCTOR_EXCEL_SMTP_HOST` | (vazio) | servidor SMTP. Vazio: o e-mail não sai, e o link aparece no terminal |
+| `DOCTOR_EXCEL_SMTP_PORTA` | `587` | `587` (STARTTLS) ou `465` (TLS direto) |
+| `DOCTOR_EXCEL_SMTP_USUARIO` / `_SENHA` | (vazio) | login do SMTP. Nunca no código nem no Git: só nas variáveis do servidor |
+| `DOCTOR_EXCEL_SMTP_REMETENTE` | o usuário | remetente, por exemplo `Doctor Excel <nao-responda@seudominio.com>` |
 
 **Atrás de um proxy** (como na maioria das plataformas de nuvem), rode o uvicorn com `--proxy-headers --forwarded-allow-ips=<IP do proxy>`. Assim ele usa o IP verdadeiro de quem visita no limite de envios. O cabeçalho `X-Forwarded-For` não é lido direto, porque qualquer um pode falsificá-lo.
 
@@ -200,6 +205,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - O **tratamento** (`/tratamento`) guarda o arquivo, a versão tratada e as alterações no SQLite, para não reprocessar o mesmo arquivo. **Tudo é apagado depois de 7 dias** (`DOCTOR_EXCEL_RETENCAO_DIAS`), e o site avisa isso antes do envio.
 - Cabeçalhos de segurança em toda resposta: `Content-Security-Policy` só com o próprio site (sem `unsafe-inline`), proteção contra clickjacking, `nosniff`, `no-referrer` e HSTS em https.
 - O site não carrega nada de fora: as fontes (IBM Plex, licença OFL) são servidas pelo próprio site, e o IP de quem visita não vai para o Google.
+- **Confirmação do e-mail:** link de uso único, válido por 24 horas (o banco guarda só o hash). O link usa `DOCTOR_EXCEL_URL_PUBLICA`, nunca o cabeçalho `Host`, para ninguém conseguir fazer o nosso e-mail apontar para outro site. Reenviar tem limite de 3 por hora. Conta que não confirma em 7 dias é apagada.
 - **Contas (opcionais):** a senha é guardada só como hash Argon2id; a sessão vive num cookie `HttpOnly`, `SameSite=Lax` e `Secure` em https, e o banco guarda só o hash do token. O login não revela quais e-mails têm conta (mesma mensagem e mesmo tempo de resposta) e bloqueia o e-mail por 15 minutos depois de 5 senhas erradas. Envios vindos de outro site são recusados (CSRF).
 - Cada IP pode fazer até 20 envios por minuto; acima disso, a resposta é 429 com `Retry-After`.
 - A API não expõe ids do banco: o download reenvia o arquivo em vez de pedir por um número, para ninguém baixar a planilha de outra pessoa trocando o número no endereço (IDOR).

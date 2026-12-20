@@ -41,12 +41,12 @@ def entrar(cliente, email="ana@exemplo.com", senha=SENHA, **extra):
 def test_cadastro_ja_entra_e_o_cookie_e_protegido(cliente):
     resposta = cadastrar(cliente)
     assert resposta.status_code == 201
-    assert resposta.json() == {"email": "ana@exemplo.com"}
+    assert resposta.json() == {"email": "ana@exemplo.com", "confirmado": False}
     cookie = resposta.headers["set-cookie"].lower()
     assert "httponly" in cookie       # o JavaScript não lê: um XSS não rouba a sessão
     assert "samesite=lax" in cookie   # outro site não manda o cookie num POST
     assert "max-age=" in cookie
-    assert cliente.get("/sessao").json() == {"email": "ana@exemplo.com"}
+    assert cliente.get("/sessao").json() == {"email": "ana@exemplo.com", "confirmado": False}
 
 
 def test_cookie_e_secure_em_https(banco):
@@ -82,7 +82,7 @@ def test_login_e_logout(cliente):
     cliente.cookies.clear()
     assert cliente.get("/sessao").status_code == 401
     assert entrar(cliente).status_code == 200
-    assert cliente.get("/sessao").json() == {"email": "ana@exemplo.com"}
+    assert cliente.get("/sessao").json() == {"email": "ana@exemplo.com", "confirmado": False}
     assert cliente.delete("/sessao").status_code == 204
     assert cliente.get("/sessao").status_code == 401
 

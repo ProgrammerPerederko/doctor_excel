@@ -523,11 +523,58 @@ async function pedirJson(metodo, rota, corpo) {
   return dados;
 }
 
-function definirConta(email) {
+let contaAtual = null; // { email, confirmado } ou null
+
+function definirConta(conta) {
+  contaAtual = conta;
+  const email = conta ? conta.email : null;
   $("#conta-logada").hidden = !email;
   $("#conta-entrar").hidden = Boolean(email) || telaAtual() === "tela-entrada";
   $("#conta-email").textContent = email || "";
   $(".conta-avatar").dataset.inicial = email ? email[0] : "";
+  if (conta && !conta.confirmado) {
+    avisar(`Confirme seu e-mail: mandamos um link para ${email}. Até confirmar, o histórico não é guardado.`,
+      { reenviar: true });
+  } else if ($("#aviso-conta").dataset.tipo === "confirmar") {
+    fecharAviso();
+  }
+}
+
+// ---------- avisos no topo ----------
+// textContent, nunca innerHTML: o e-mail digitado aparece aqui.
+function avisar(texto, { reenviar = false, sucesso = false } = {}) {
+  const aviso = $("#aviso-conta");
+  $("#aviso-conta-texto").textContent = texto;
+  $("[data-acao='reenviar']").hidden = !reenviar;
+  aviso.dataset.tipo = reenviar ? "confirmar" : "";
+  aviso.classList.toggle("sucesso", sucesso);
+  aviso.hidden = false;
+}
+
+function fecharAviso() {
+  $("#aviso-conta").hidden = true;
+  $("#aviso-conta").dataset.tipo = "";
+}
+
+async function reenviarConfirmacao(botao) {
+  botao.disabled = true;
+  try {
+    await pedirJson("POST", "/contas/confirmacao");
+    avisar(`Mandamos um link novo para ${contaAtual.email}. Confira também a caixa de spam.`,
+      { reenviar: true });
+  } catch (erro) {
+    avisar(mensagemDeErro(erro), { reenviar: true });
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+// Volta do link do e-mail: /?confirmacao=ok ou /?confirmacao=invalida
+function lerVoltaDoLink() {
+  const resultado = new URLSearchParams(window.location.search).get("confirmacao");
+  if (!resultado) return null;
+  history.replaceState(null, "", "/"); // tira o parâmetro do endereço
+  return resultado;
 }
 
 function lembrarSemConta(sim) {
@@ -543,13 +590,19 @@ function escolheuSemConta() {
 }
 
 async function verificarSessao() {
+  const voltaDoLink = lerVoltaDoLink();
   try {
-    const { email } = await pedirJson("GET", "/sessao");
-    definirConta(email);
+    const conta = await pedirJson("GET", "/sessao");
     exibir("tela-envio");
+    definirConta(conta);
   } catch {
     exibir(escolheuSemConta() ? "tela-envio" : "tela-entrada");
     definirConta(null);
+  }
+  if (voltaDoLink === "ok") {
+    avisar("E-mail confirmado! A partir de agora, suas planilhas entram no histórico.", { sucesso: true });
+  } else if (voltaDoLink === "invalida") {
+    avisar("Esse link é inválido ou já venceu. Entre na sua conta e peça outro.");
   }
 }
 
@@ -597,7 +650,7 @@ async function entrar() {
     lembrarSemConta(false);
     historicoDeTelas.length = 0; // depois de entrar, voltar para o login não faz sentido
     exibir("tela-envio");
-    definirConta(dados.email);
+    definirConta(dados);
   } catch (erro) {
     mostrarErroDeEntrada(mensagemDeErro(erro));
     $("#entrada-senha").select();
@@ -621,6 +674,7 @@ function irParaEntrada() {
 
 async function sair() {
   try { await pedirJson("DELETE", "/sessao"); } catch { /* o cookie expira sozinho */ }
+  fecharAviso();
   lembrarSemConta(false);
   historicoDeTelas.length = 0;
   trocarModo("entrar");
@@ -673,6 +727,9 @@ function iniciar() {
     if (e.target.closest("[data-acao='sem-conta']")) continuarSemConta();
     if (e.target.closest("[data-acao='ir-entrar']")) irParaEntrada();
     if (e.target.closest("[data-acao='sair']")) sair();
+    const botaoReenviar = e.target.closest("[data-acao='reenviar']");
+    if (botaoReenviar) reenviarConfirmacao(botaoReenviar);
+    if (e.target.closest("[data-acao='fechar-aviso']")) fecharAviso();
     const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
     if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
