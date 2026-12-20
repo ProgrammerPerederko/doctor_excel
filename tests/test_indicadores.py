@@ -49,7 +49,9 @@ def test_coluna_com_um_valor_diferente_por_linha_nao_vira_ranking(bronze):
 
 
 def test_sem_coluna_numerica_o_ranking_conta_registros(bronze):
-    resultado = tratar(bronze(["Região"], [["Sul"], ["Sul"], ["Norte"], ["Sul"]]))
+    """O número do pedido é um código: não faz sentido somar."""
+    resultado = tratar(bronze(["Pedido", "Região"],
+                              [["1", "Sul"], ["2", "Sul"], ["3", "Norte"], ["4", "Sul"]]))
     indicadores = _por_nome(gerar_relatorio(resultado))
     assert indicadores["Registros por Região"].detalhe == (("Sul", 3), ("Norte", 1))
     assert not any(nome.startswith("Total") for nome in indicadores)
