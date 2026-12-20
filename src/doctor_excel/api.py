@@ -18,14 +18,27 @@ from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import pandas as pd
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from doctor_excel.contas import (
+    DURACAO_DA_SESSAO,
+    ContaJaExiste,
+    ErroDeConta,
+    apagar_sessoes_expiradas,
+    autenticar,
+    criar_conta,
+    criar_sessao,
+    encerrar_sessao,
+    normalizar_email,
+    usuario_da_sessao,
+)
 from doctor_excel.exportacao import exportar_csv, exportar_excel
 from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
@@ -177,6 +190,7 @@ def banco_em_dia(
     Fica separada de obter_conexao de propósito: os testes trocam a conexão por um
     banco temporário, e a retenção continua rodando por cima dele."""
     apagar_antigos(conexao, RETENCAO_DIAS)
+    apagar_sessoes_expiradas(conexao)
     return conexao
 
 
@@ -250,18 +264,30 @@ class LimitadorDeEnvios:
     def zerar(self) -> None:
         self.envios.clear()
 
-    def esperar(self, ip: str) -> int:
-        """Registra o envio e devolve 0. Se o IP passou do limite, não registra e
+    def esperar(self, chave: str) -> int:
+        """Registra o envio e devolve 0. Se a chave (o IP) passou do limite, não registra e
         devolve quantos segundos faltam para o envio mais antigo sair da janela."""
+        if segundos := self.bloqueado(chave):
+            return segundos
+        self.registrar(chave)
+        return 0
+
+    def bloqueado(self, chave: str) -> int:
+        """Só consulta: 0 se ainda cabe mais um, senão os segundos de espera."""
         agora = self.relogio()
         self._esquecer_ips_parados(agora)
-        fila = self.envios.setdefault(ip, deque())
+        fila = self.envios.setdefault(chave, deque())
         while fila and fila[0] <= agora - self.janela:
             fila.popleft()
         if len(fila) >= self.maximo:
             return max(1, math.ceil(fila[0] + self.janela - agora))
-        fila.append(agora)
         return 0
+
+    def registrar(self, chave: str) -> None:
+        self.envios.setdefault(chave, deque()).append(self.relogio())
+
+    def liberar(self, chave: str) -> None:
+        self.envios.pop(chave, None)
 
     def _esquecer_ips_parados(self, agora: float) -> None:
         """Sem isto, o dicionário guardaria para sempre todo IP que já enviou algo.
@@ -353,6 +379,45 @@ class CabecalhosDeSeguranca:
         await self.app(scope, receive, enviar_com_cabecalhos)
 
 
+# ---------- proteção contra CSRF ----------
+
+class ProtecaoCsrf:
+    """Recusa envios (POST, PUT, PATCH, DELETE) que venham de outro site.
+
+    CSRF: um site malicioso faz o navegador de quem está logado no Doctor Excel mandar
+    um pedido para cá, e o navegador junta o cookie da sessão. O cookie SameSite=Lax já
+    impede o caso mais comum; esta é a segunda camada, como a OWASP recomenda:
+    - Origin: o navegador diz de qual site o pedido saiu; precisa ser este mesmo;
+    - Sec-Fetch-Site: navegadores modernos dizem "same-origin" ou "cross-site".
+    Pedidos sem esses cabeçalhos (curl, testes, outros programas) não carregam o cookie de
+    ninguém sozinhos, então passam.
+    """
+
+    METODOS = {"POST", "PUT", "PATCH", "DELETE"}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in self.METODOS and self._de_fora(scope):
+            resposta = JSONResponse(status_code=403,
+                                    content={"detail": "Pedido vindo de outro site foi recusado."})
+            return await resposta(scope, receive, send)
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _de_fora(scope) -> bool:
+        cabecalhos = dict(scope["headers"])
+        if cabecalhos.get(b"sec-fetch-site", b"").decode() == "cross-site":
+            return True
+        origem = cabecalhos.get(b"origin")
+        if origem is None:
+            return False
+        host_da_origem = urlsplit(origem.decode()).netloc
+        return not host_da_origem or host_da_origem != cabecalhos.get(b"host", b"").decode()
+
+
+app.add_middleware(ProtecaoCsrf)
 app.add_middleware(CabecalhosDeSeguranca)  # o último adicionado fica por fora de todos
 
 
@@ -371,6 +436,84 @@ async def ler_com_limite(arquivo: UploadFile) -> bytes:
 
 
 # ---------- rotas ----------
+
+# ---------- contas ----------
+
+COOKIE_DA_SESSAO = "sessao"
+# Senha errada para o mesmo e-mail: no máximo 5 tentativas a cada 15 minutos. Vale para
+# e-mails que não existem também, senão o bloqueio revelaria quais existem.
+tentativas_de_login = LimitadorDeEnvios(maximo=5, janela=15 * 60)
+
+
+class CredenciaisEntrada(BaseModel):
+    email: str
+    senha: str
+
+
+class ContaSaida(BaseModel):
+    email: str
+
+
+def _gravar_sessao(resposta: Response, request: Request, token: str) -> None:
+    resposta.set_cookie(
+        COOKIE_DA_SESSAO, token,
+        max_age=int(DURACAO_DA_SESSAO.total_seconds()),
+        httponly=True,    # o JavaScript não lê o cookie: um XSS não consegue roubar a sessão
+        samesite="lax",   # outro site não consegue mandar o cookie num POST (CSRF)
+        secure=request.url.scheme == "https",  # em produção, o cookie só viaja por https
+        path="/")
+
+
+# As rotas de conta são "def", e não "async def": o FastAPI já as roda numa thread,
+# então o Argon2 (lento de propósito) não trava o servidor. Ver a issue #75.
+@app.post("/contas", status_code=201, response_model=ContaSaida)
+def cadastrar(dados: CredenciaisEntrada, request: Request, response: Response,
+              conexao: Conexao) -> ContaSaida:
+    try:
+        usuario = criar_conta(conexao, dados.email, dados.senha)
+    except ContaJaExiste as erro:
+        raise HTTPException(status_code=409, detail=str(erro)) from erro
+    except ErroDeConta as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    _gravar_sessao(response, request, criar_sessao(conexao, usuario))
+    return ContaSaida(email=usuario.email)
+
+
+@app.post("/sessao", response_model=ContaSaida)
+def entrar(dados: CredenciaisEntrada, request: Request, response: Response,
+           conexao: Conexao) -> ContaSaida:
+    chave = normalizar_email(dados.email)
+    if segundos := tentativas_de_login.bloqueado(chave):
+        minutos = math.ceil(segundos / 60)
+        raise HTTPException(
+            status_code=429, headers={"Retry-After": str(segundos)},
+            detail=f"Muitas tentativas de login. Tente de novo em {minutos} minuto"
+                   f"{'s' if minutos > 1 else ''}.")
+    usuario = autenticar(conexao, dados.email, dados.senha)
+    if usuario is None:
+        tentativas_de_login.registrar(chave)
+        # A mesma mensagem para e-mail inexistente e senha errada: não revela quais e-mails existem.
+        raise HTTPException(status_code=401, detail="E-mail ou senha incorretos.")
+    tentativas_de_login.liberar(chave)
+    _gravar_sessao(response, request, criar_sessao(conexao, usuario))
+    return ContaSaida(email=usuario.email)
+
+
+@app.get("/sessao", response_model=ContaSaida)
+def quem_entrou(request: Request, conexao: Conexao) -> ContaSaida:
+    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
+    if usuario is None:
+        raise HTTPException(status_code=401, detail="Ninguém entrou.")
+    return ContaSaida(email=usuario.email)
+
+
+@app.delete("/sessao", status_code=204)
+def sair(request: Request, conexao: Conexao) -> Response:
+    encerrar_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
+    resposta = Response(status_code=204)
+    resposta.delete_cookie(COOKIE_DA_SESSAO, path="/", httponly=True, samesite="lax")
+    return resposta
+
 
 @app.get("/privacidade")
 def privacidade() -> dict[str, int]:
