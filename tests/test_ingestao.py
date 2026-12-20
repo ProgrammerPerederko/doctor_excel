@@ -104,3 +104,46 @@ def test_erro_do_excel_nao_some_na_leitura(tmp_path):
 
     bruta = ler_arquivo(caminho)
     assert bruta.dados.loc[1, "Valor"] == "#REF!"
+
+
+# ---------- XML malicioso (issue #74) ----------
+
+def _xlsx_com_entidade_xml(tmp_path):
+    """Um .xlsx é um zip de XMLs. Aqui a planilha declara uma entidade XML (&x;),
+    o mecanismo do ataque "billion laughs". Uma entidade pequena basta para o teste:
+    se a proteção faltar, a leitura aceita o arquivo e o texto expandido aparece."""
+    import zipfile
+
+    caminho = tmp_path / "limpa.xlsx"
+    wb = Workbook()
+    wb.active.append(["Nome"])
+    wb.active.append(["Ana"])
+    wb.save(caminho)
+
+    with zipfile.ZipFile(caminho) as original:
+        partes = {nome: original.read(nome) for nome in original.namelist()}
+    planilha = partes["xl/worksheets/sheet1.xml"].decode()
+    planilha = planilha.replace(
+        "<worksheet",
+        '<!DOCTYPE worksheet [<!ENTITY x "expandido pela entidade">]><worksheet', 1)
+    partes["xl/worksheets/sheet1.xml"] = planilha.replace(
+        "</sheetData>",
+        '<row r="3"><c r="A3" t="inlineStr"><is><t>&x;</t></is></c></row></sheetData>').encode()
+
+    malicioso = tmp_path / "malicioso.xlsx"
+    with zipfile.ZipFile(malicioso, "w") as novo:
+        for nome, conteudo in partes.items():
+            novo.writestr(nome, conteudo)
+    return malicioso.read_bytes()
+
+
+def test_defusedxml_esta_instalado():
+    """O openpyxl só se protege de XML malicioso se o defusedxml estiver instalado."""
+    from openpyxl.xml import DEFUSEDXML
+
+    assert DEFUSEDXML is True
+
+
+def test_xlsx_com_entidade_xml_e_recusado(tmp_path):
+    with pytest.raises(ArquivoInvalido):
+        ler_planilha(_xlsx_com_entidade_xml(tmp_path), "malicioso.xlsx")
