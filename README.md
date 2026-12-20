@@ -146,7 +146,7 @@ for sugestao in relatorio.sugestoes:
 | `DOCTOR_EXCEL_BANCO` | `data/doctor_excel.sqlite` | onde fica o banco SQLite |
 | `DOCTOR_EXCEL_ENVIOS_POR_MINUTO` | `20` | quantos envios cada IP pode fazer por minuto |
 | `DOCTOR_EXCEL_RETENCAO_DIAS` | `7` | depois de quantos dias as planilhas tratadas são apagadas |
-| `DOCTOR_EXCEL_CONTATO_PRIVACIDADE` | (vazio) | canal para pedidos sobre dados pessoais, mostrado na Política de privacidade e nos Termos. **Em produção, é obrigatório definir** (LGPD, art. 9º e 41) |
+| `DOCTOR_EXCEL_CONTATO_PRIVACIDADE` | `doctorexceloficial@gmail.com` | canal para pedidos sobre dados pessoais, mostrado na Política de privacidade e nos Termos (LGPD, art. 9º e 41). Troque se hospedar uma cópia própria |
 | `DOCTOR_EXCEL_URL_PUBLICA` | `http://127.0.0.1:8000` | endereço do site, usado no link de confirmação do e-mail. **Em produção, é obrigatório trocar.** |
 | `DOCTOR_EXCEL_SMTP_HOST` | (vazio) | servidor SMTP. Vazio: o e-mail não sai, e o link aparece no terminal |
 | `DOCTOR_EXCEL_SMTP_PORTA` | `587` | `587` (STARTTLS) ou `465` (TLS direto) |
