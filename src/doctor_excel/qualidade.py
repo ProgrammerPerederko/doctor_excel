@@ -104,6 +104,9 @@ PROPORCAO_COLUNA_NUMERICA = 0.8
 MINIMO_DE_VALORES = 3  # com menos que isso não dá para saber o "tipo" da coluna
 EXEMPLOS_NA_DESCRICAO = 3
 _NUMERO_SIMPLES = re.compile(r"^-?\d+(\.\d+)?$")  # "980", "-3", "12.5"
+# "total", "subtotal", "soma" como palavra inteira no começo do texto.
+# O \b impede que "Totalmix Ltda" seja confundido com uma linha de total.
+_PALAVRA_DE_TOTAL = re.compile(r"^\s*(sub\s*-?\s*)?total\b|^\s*soma\b", re.IGNORECASE)
 
 
 def _e_numero_de_verdade(valor: object) -> bool:
@@ -382,11 +385,34 @@ class EspacosSobrando(Verificacao):
         return valor != valor.strip()
 
 
+class LinhasDeTotal(Verificacao):
+    """Linha TOTAL no meio dos dados entra na soma da coluna e dobra o resultado.
+
+    Para não confundir com um texto qualquer ("Total de clientes por região"),
+    a linha precisa ter a palavra E pelo menos um número: é o número que soma em dobro.
+    """
+
+    def verificar(self, dados):
+        so_dados = _so_dados(dados)
+        tem_palavra = so_dados.map(
+            lambda v: isinstance(v, str) and bool(_PALAVRA_DE_TOTAL.match(v))).any(axis=1)
+        tem_numero = so_dados.map(
+            lambda v: _e_numero_de_verdade(v) or _e_numero_em_texto(v)).any(axis=1)
+        mascara = tem_palavra & tem_numero
+        if not mascara.any():
+            return []
+        return [Problema(
+            "linha_de_total",
+            f"{mascara.sum()} linha(s) de total no meio dos dados: entram nas somas "
+            "e contam o mesmo valor duas vezes",
+            Dimensao.UNICIDADE, Gravidade.ALTA, linhas=_linhas_origem(dados, mascara))]
+
+
 VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
-    ErrosDoExcel(), EspacosSobrando(),
+    ErrosDoExcel(), EspacosSobrando(), LinhasDeTotal(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
