@@ -45,3 +45,17 @@ def test_aponta_cada_defeito_colocado_de_proposito(diagnostico):
     assert linhas_do(problemas, "data_em_formato_diferente") == [8, 13, 17]
     assert linhas_do(problemas, "valor_nao_data") == [24]
     assert linhas_do(problemas, "outlier") == [26]
+
+
+def test_tratamento_da_planilha_de_exemplo(diagnostico):
+    from doctor_excel.tratamento import tratar
+
+    planilha, _ = diagnostico
+    resultado = tratar(planilha.dados)
+    removidas = sorted(a.linha for a in resultado.alteracoes if a.coluna is None)
+    assert removidas == [30, 55, 79, 80, 81, 82]  # 2 vazias, 3 cópias e o total
+    assert len(resultado.dados) == len(planilha.dados) - 6
+    # vazio disfarçado, erro do Excel e TOTAL são tratados pela regra certa,
+    # e não chegam à conversão como "não é número"
+    falhas = {a.antes for a in resultado.alteracoes if "não é" in a.motivo}
+    assert falhas == {"ontem", "dez"}
