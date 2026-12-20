@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS usuarios (
     id          INTEGER PRIMARY KEY,
     email       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     senha_hash  TEXT    NOT NULL,
-    criado_em   TEXT    NOT NULL
+    criado_em   TEXT    NOT NULL,
+    email_confirmado_em TEXT          -- NULL enquanto a pessoa não abrir o link
 );
 
 -- O token da sessão só existe no cookie de quem entrou. Aqui fica o hash SHA-256
@@ -93,3 +94,11 @@ CREATE TABLE IF NOT EXISTS sessoes (
     expira_em   TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessoes_expira_em ON sessoes (expira_em);
+
+-- Links de confirmação do e-mail. Como nas sessões, só o hash do token.
+CREATE TABLE IF NOT EXISTS confirmacoes_email (
+    token_hash  TEXT    PRIMARY KEY,
+    usuario_id  INTEGER NOT NULL REFERENCES usuarios (id) ON DELETE CASCADE,
+    expira_em   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_confirmacoes_usuario ON confirmacoes_email (usuario_id);

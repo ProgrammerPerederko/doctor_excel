@@ -151,5 +151,14 @@ def test_elementos_com_display_proprio_respeitam_o_hidden(cliente):
     """Um "display: flex" no CSS passa por cima do atributo hidden. Todo elemento que o JS
     esconde e que tem display próprio precisa de uma regra [hidden] { display: none }."""
     css = cliente.get("/estilo.css").text
-    for seletor in (".tela", ".voltar", ".conta-logada"):
+    for seletor in (".tela", ".voltar", ".conta-logada", ".aviso-conta"):
         assert f"{seletor}[hidden] {{ display: none; }}" in css
+
+
+def test_aviso_de_confirmacao_com_reenviar(cliente):
+    html = _html(cliente)
+    assert 'id="aviso-conta"' in html
+    assert 'data-acao="reenviar"' in html
+    js = cliente.get("/app.js").text
+    assert '"/contas/confirmacao"' in js
+    assert "aviso-conta-texto\").textContent" in js

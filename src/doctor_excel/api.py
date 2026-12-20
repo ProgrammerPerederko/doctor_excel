@@ -22,18 +22,23 @@ from urllib.parse import urlsplit
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from doctor_excel import correio
 from doctor_excel.contas import (
     DURACAO_DA_SESSAO,
     ContaJaExiste,
     ErroDeConta,
+    Usuario,
+    apagar_contas_nao_confirmadas,
     apagar_sessoes_expiradas,
     autenticar,
+    confirmar_email,
     criar_conta,
+    criar_link_de_confirmacao,
     criar_sessao,
     encerrar_sessao,
     normalizar_email,
@@ -191,6 +196,7 @@ def banco_em_dia(
     banco temporário, e a retenção continua rodando por cima dele."""
     apagar_antigos(conexao, RETENCAO_DIAS)
     apagar_sessoes_expiradas(conexao)
+    apagar_contas_nao_confirmadas(conexao)
     return conexao
 
 
@@ -452,6 +458,34 @@ class CredenciaisEntrada(BaseModel):
 
 class ContaSaida(BaseModel):
     email: str
+    confirmado: bool
+
+    @classmethod
+    def de(cls, usuario: Usuario) -> ContaSaida:
+        return cls(email=usuario.email, confirmado=usuario.confirmado)
+
+
+# O link do e-mail usa este endereço, e NUNCA o cabeçalho Host do pedido: o Host vem de
+# quem faz o pedido, e um atacante poderia fazer o nosso e-mail apontar para o site dele.
+URL_PUBLICA = os.environ.get("DOCTOR_EXCEL_URL_PUBLICA", "http://127.0.0.1:8000").rstrip("/")
+# Reenviar o link: no máximo 3 por hora para cada conta (não vira fábrica de spam).
+reenvios_de_confirmacao = LimitadorDeEnvios(maximo=3, janela=60 * 60)
+
+
+def _mandar_link_de_confirmacao(conexao: sqlite3.Connection, usuario: Usuario) -> None:
+    link = f"{URL_PUBLICA}/confirmar-email?token={criar_link_de_confirmacao(conexao, usuario)}"
+    correio.enviar(correio.Mensagem(
+        para=usuario.email,
+        assunto="Confirme seu e-mail no Doctor Excel",
+        texto=(
+            "Olá!\n\n"
+            "Para confirmar o e-mail da sua conta no Doctor Excel, abra o link abaixo. "
+            "Ele vale por 24 horas e só pode ser usado uma vez:\n\n"
+            f"{link}\n\n"
+            "Se não foi você quem criou a conta, ignore este e-mail: sem a confirmação, "
+            "a conta e o e-mail são apagados em 7 dias.\n"
+        ),
+    ))
 
 
 def _gravar_sessao(resposta: Response, request: Request, token: str) -> None:
@@ -476,7 +510,35 @@ def cadastrar(dados: CredenciaisEntrada, request: Request, response: Response,
     except ErroDeConta as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from erro
     _gravar_sessao(response, request, criar_sessao(conexao, usuario))
-    return ContaSaida(email=usuario.email)
+    _mandar_link_de_confirmacao(conexao, usuario)
+    return ContaSaida.de(usuario)
+
+
+@app.get("/confirmar-email")
+def abrir_link_de_confirmacao(conexao: Conexao, token: str = "") -> RedirectResponse:
+    """O link do e-mail. Volta para o site, que mostra se deu certo."""
+    resultado = "ok" if confirmar_email(conexao, token) else "invalida"
+    return RedirectResponse(f"/?confirmacao={resultado}", status_code=303)
+
+
+@app.post("/contas/confirmacao", status_code=204)
+def reenviar_link(request: Request, conexao: Conexao) -> Response:
+    usuario = _usuario_logado(request, conexao)
+    if usuario.confirmado:
+        raise HTTPException(status_code=409, detail="Seu e-mail já está confirmado.")
+    if segundos := reenvios_de_confirmacao.esperar(str(usuario.id)):
+        raise HTTPException(status_code=429, headers={"Retry-After": str(segundos)},
+                            detail="Você já pediu vários links. Confira a caixa de spam ou "
+                                   "tente de novo mais tarde.")
+    _mandar_link_de_confirmacao(conexao, usuario)
+    return Response(status_code=204)
+
+
+def _usuario_logado(request: Request, conexao: sqlite3.Connection) -> Usuario:
+    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
+    if usuario is None:
+        raise HTTPException(status_code=401, detail="Entre na sua conta.")
+    return usuario
 
 
 @app.post("/sessao", response_model=ContaSaida)
@@ -496,15 +558,12 @@ def entrar(dados: CredenciaisEntrada, request: Request, response: Response,
         raise HTTPException(status_code=401, detail="E-mail ou senha incorretos.")
     tentativas_de_login.liberar(chave)
     _gravar_sessao(response, request, criar_sessao(conexao, usuario))
-    return ContaSaida(email=usuario.email)
+    return ContaSaida.de(usuario)
 
 
 @app.get("/sessao", response_model=ContaSaida)
 def quem_entrou(request: Request, conexao: Conexao) -> ContaSaida:
-    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
-    if usuario is None:
-        raise HTTPException(status_code=401, detail="Ninguém entrou.")
-    return ContaSaida(email=usuario.email)
+    return ContaSaida.de(_usuario_logado(request, conexao))
 
 
 @app.delete("/sessao", status_code=204)

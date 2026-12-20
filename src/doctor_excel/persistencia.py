@@ -69,9 +69,20 @@ def _decodificar_lista(texto: str) -> list:
 
 # ---------- banco ----------
 
+# Colunas acrescentadas depois que a tabela já existia. O CREATE TABLE IF NOT EXISTS
+# não mexe numa tabela que já existe, então um banco antigo ganha a coluna aqui.
+_COLUNAS_NOVAS = (
+    ("usuarios", "email_confirmado_em", "TEXT"),
+)
+
+
 def criar_banco(conexao: sqlite3.Connection) -> None:
     """Cria as tabelas, se ainda não existirem. Pode ser chamado mais de uma vez."""
     conexao.executescript(files("doctor_excel").joinpath("sql/schema.sql").read_text("utf-8"))
+    for tabela, coluna, tipo in _COLUNAS_NOVAS:
+        existentes = {linha[1] for linha in conexao.execute(f"PRAGMA table_info({tabela})")}
+        if coluna not in existentes:
+            conexao.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
     conexao.execute("PRAGMA foreign_keys = ON")
 
 
