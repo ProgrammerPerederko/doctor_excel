@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pandas as pd
 import pytest
 
@@ -287,3 +289,41 @@ def test_palavra_total_sem_numero_na_linha_nao_e_linha_de_total(bronze):
     dados = bronze(["Descrição", "Valor"],
                    [["Total de clientes por região", None], ["Sul", 10.0], ["Norte", 20.0]])
     assert "linha_de_total" not in codigos(diagnosticar(dados))
+
+
+# ---------- datas em formatos diferentes (issue #5) ----------
+
+def test_datas_fora_do_formato_principal(bronze):
+    dados = bronze(["Data"], [
+        [datetime(2026, 1, 2)], [datetime(2026, 1, 3)], [datetime(2026, 1, 4)],
+        ["15/01/2026"], ["2026-02-03"], [datetime(2026, 1, 5)],
+    ])
+    p = problema(diagnosticar(dados), "data_em_formato_diferente")
+    assert p.coluna == "Data"
+    assert p.linhas == (5, 6)
+    assert p.dimensao is Dimensao.CONSISTENCIA
+    assert p.gravidade is Gravidade.MEDIA
+    assert "data do Excel" in p.descricao  # diz qual é o formato principal
+    assert "'15/01/2026'" in p.descricao
+
+
+def test_formato_principal_pode_ser_texto(bronze):
+    """Num CSV não existe 'data do Excel': o formato mais comum é o principal."""
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["07/01/2026"], ["2026-01-08"]])
+    p = problema(diagnosticar(dados), "data_em_formato_diferente")
+    assert p.linhas == (5,)
+    assert "DD/MM/AAAA" in p.descricao
+
+
+def test_valor_que_nao_e_data_numa_coluna_de_datas(bronze):
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["ontem"],
+                              ["07/01/2026"], ["08/01/2026"]])
+    p = problema(diagnosticar(dados), "valor_nao_data")
+    assert p.linhas == (4,)
+    assert p.dimensao is Dimensao.VALIDADE
+    assert "ontem" in p.descricao
+
+
+def test_coluna_com_um_formato_so_nao_tem_problema(bronze):
+    dados = bronze(["Data"], [["05/01/2026"], ["06/01/2026"], ["07/01/2026"]])
+    assert diagnosticar(dados) == []
