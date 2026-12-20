@@ -7,16 +7,19 @@ dizer de onde veio.
 O relatório junta:
 - os KPIs gerais, que valem para qualquer planilha (registros, total,
   média, evolução por mês, ranking por categoria);
-- os KPIs da área identificada (logística, vendas), nos próximos PRs.
+- os KPIs de cada área (logística, vendas), vindos de um catálogo. Cada
+  KPI do catálogo declara as colunas de que precisa (por papel) e só é
+  calculado se a planilha tiver todas. Os da área identificada vêm primeiro.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
-from doctor_excel.areas import AreaIdentificada, identificar_area
+from doctor_excel.areas import Area, AreaIdentificada, identificar_area
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM
 from doctor_excel.papeis import Papel, reconhecer_papeis
 from doctor_excel.tratamento import ResultadoTratamento, TipoColuna
@@ -159,10 +162,200 @@ def kpis_gerais(contexto: Contexto) -> list[Indicador]:
     return indicadores
 
 
+# ---------- catálogo de KPIs por área ----------
+
+@dataclass(frozen=True)
+class Calculo:
+    valor: float | int | None
+    unidade: str
+    detalhe: tuple[tuple[str, float | int], ...] = ()
+
+
+@dataclass(frozen=True)
+class DefinicaoKpi:
+    """Um KPI do catálogo. `precisa` lista grupos de papéis: de cada grupo, basta
+    uma coluna (ex.: o lead time começa no pedido OU na expedição). No nome,
+    "{grupo}" vira o nome da última coluna usada (ex.: "OTD por Transportadora")."""
+    nome: str
+    area: Area
+    o_que_mede: str
+    formula: str
+    precisa: tuple[tuple[Papel, ...], ...]
+    calcular: Callable[..., Calculo | None]
+
+
+def _colunas_para(contexto: Contexto, definicao: DefinicaoKpi) -> list[str] | None:
+    colunas = []
+    for grupo in definicao.precisa:
+        coluna = next((c for papel in grupo if (c := contexto.coluna(papel))), None)
+        if coluna is None:
+            return None
+        colunas.append(coluna)
+    return colunas
+
+
+def _dias(fim: pd.Series, inicio: pd.Series) -> pd.Series:
+    """Diferença em dias inteiros, ignorando a hora."""
+    return (fim.dt.normalize() - inicio.dt.normalize()).dt.days
+
+
+def _ranking(serie: pd.Series) -> tuple[tuple[str, float | int], ...]:
+    ordenada = serie.sort_values(ascending=False, kind="stable").head(TAMANHO_DO_RANKING)
+    return tuple((str(k), _arredondar(v)) for k, v in ordenada.items())
+
+
+# --- logística ---
+
+def _entregues(d: pd.DataFrame, prevista: str, entrega: str) -> pd.DataFrame:
+    return d[d[prevista].notna() & d[entrega].notna()]
+
+
+def _otd(d, prevista, entrega):
+    feitas = _entregues(d, prevista, entrega)
+    if feitas.empty:
+        return None
+    no_prazo = _dias(feitas[entrega], feitas[prevista]) <= 0
+    return Calculo(_arredondar(no_prazo.mean() * 100), "%")
+
+
+def _atrasadas(d, prevista, entrega):
+    feitas = _entregues(d, prevista, entrega)
+    return Calculo(int((_dias(feitas[entrega], feitas[prevista]) > 0).sum()), "entregas")
+
+
+def _atraso_medio(d, prevista, entrega):
+    feitas = _entregues(d, prevista, entrega)
+    atraso = _dias(feitas[entrega], feitas[prevista])
+    atrasadas = atraso[atraso > 0]
+    return Calculo(_arredondar(atrasadas.mean()) if len(atrasadas) else 0.0, "dias")
+
+
+def _pendentes(d, prevista, entrega):
+    return Calculo(int((d[prevista].notna() & d[entrega].isna()).sum()), "entregas")
+
+
+def _lead_time(d, inicio, entrega):
+    dias = _dias(d[entrega], d[inicio]).dropna()
+    return Calculo(_arredondar(dias.mean()), "dias") if len(dias) else None
+
+
+def _frete_sobre_valor(d, frete, valor):
+    total = d[valor].sum()
+    return Calculo(_arredondar(d[frete].sum() / total * 100), "%") if total else None
+
+
+def _frete_por_kg(d, frete, peso):
+    total = d[peso].sum()
+    return Calculo(_arredondar(d[frete].sum() / total), "R$/kg") if total else None
+
+
+def _frete_total(d, frete):
+    return Calculo(_arredondar(d[frete].sum()), "R$")
+
+
+def _otd_por(d, prevista, entrega, grupo):
+    feitas = _entregues(d, prevista, entrega)
+    if feitas.empty:
+        return None
+    no_prazo = (_dias(feitas[entrega], feitas[prevista]) <= 0) * 100
+    return Calculo(None, "%", _ranking(no_prazo.groupby(feitas[grupo]).mean()))
+
+
+def _soma_por(d, numero, grupo):
+    return Calculo(None, "kg", _ranking(d[numero].groupby(d[grupo]).sum()))
+
+
+def _contagem_por(d, grupo):
+    return Calculo(None, "entregas", _ranking(d.groupby(grupo).size()))
+
+
+P = Papel
+_PREVISTA_E_ENTREGA = ((P.DATA_PREVISTA,), (P.DATA_ENTREGA,))
+L = Area.LOGISTICA
+
+CATALOGO: list[DefinicaoKpi] = [
+    DefinicaoKpi(
+        "OTD (entregas no prazo)", L,
+        "On Time Delivery: a porcentagem de entregas feitas até a data prevista. É o "
+        "principal indicador de nível de serviço da logística.",
+        "entregas com data de entrega ≤ data prevista ÷ entregas realizadas × 100",
+        _PREVISTA_E_ENTREGA, _otd),
+    DefinicaoKpi(
+        "Entregas atrasadas", L, "Quantas entregas chegaram depois da data prevista.",
+        "contagem de entregas com data de entrega > data prevista",
+        _PREVISTA_E_ENTREGA, _atrasadas),
+    DefinicaoKpi(
+        "Atraso médio", L,
+        "Quando atrasa, quantos dias atrasa em média. Mostra o tamanho do problema, "
+        "e não só a frequência.",
+        "média de (data de entrega − data prevista) nas entregas atrasadas",
+        _PREVISTA_E_ENTREGA, _atraso_medio),
+    DefinicaoKpi(
+        "Entregas pendentes", L,
+        "Entregas com data prevista, mas ainda sem data de entrega.",
+        "contagem de linhas com data prevista preenchida e data de entrega vazia",
+        _PREVISTA_E_ENTREGA, _pendentes),
+    DefinicaoKpi(
+        "Lead time médio", L,
+        "Quanto tempo leva, em média, do pedido (ou da expedição) até a entrega.",
+        "média de (data de entrega − data do pedido ou da expedição), em dias",
+        ((P.DATA_PEDIDO, P.DATA_EXPEDICAO), (P.DATA_ENTREGA,)), _lead_time),
+    DefinicaoKpi(
+        "Frete total", L, "Quanto foi gasto com frete no período.",
+        "soma do frete", ((P.FRETE,),), _frete_total),
+    DefinicaoKpi(
+        "Frete sobre faturamento", L,
+        "Quanto do valor vendido vai embora em frete. Ajuda a ver se o custo logístico "
+        "está proporcional ao que é entregue.",
+        "soma do frete ÷ soma do valor × 100", ((P.FRETE,), (P.VALOR,)), _frete_sobre_valor),
+    DefinicaoKpi(
+        "Custo de frete por kg", L,
+        "Quanto custa, em média, transportar cada quilo. Permite comparar transportadoras "
+        "e rotas com cargas de tamanhos diferentes.",
+        "soma do frete ÷ soma do peso", ((P.FRETE,), (P.PESO,)), _frete_por_kg),
+    DefinicaoKpi(
+        "OTD por {grupo}", L,
+        "O OTD de cada transportadora: mostra quem entrega no prazo e quem atrasa.",
+        "OTD calculado separadamente para cada transportadora",
+        (*_PREVISTA_E_ENTREGA, (P.TRANSPORTADORA,)), _otd_por),
+    DefinicaoKpi(
+        "OTD por {grupo}", L,
+        "O OTD de cada região de destino: mostra onde as entregas mais atrasam.",
+        "OTD calculado separadamente para cada região",
+        (*_PREVISTA_E_ENTREGA, (P.REGIAO,)), _otd_por),
+    DefinicaoKpi(
+        "Peso por {grupo}", L, "Quanto peso cada transportadora levou.",
+        "soma do peso por transportadora", ((P.PESO,), (P.TRANSPORTADORA,)), _soma_por),
+    DefinicaoKpi(
+        "Entregas por {grupo}", L, "Quantas entregas ficaram com cada transportadora.",
+        "contagem de linhas por transportadora", ((P.TRANSPORTADORA,),), _contagem_por),
+]
+
+
+def kpis_das_areas(contexto: Contexto, area: AreaIdentificada | None) -> list[Indicador]:
+    """Calcula todo KPI do catálogo cujas colunas existem; os da área identificada primeiro."""
+    primeiro = area.area if area else None
+    definicoes = sorted(CATALOGO, key=lambda d: d.area is not primeiro)  # sort estável
+    indicadores = []
+    for definicao in definicoes:
+        colunas = _colunas_para(contexto, definicao)
+        if colunas is None:
+            continue
+        calculo = definicao.calcular(contexto.dados, *colunas)
+        if calculo is None:
+            continue
+        indicadores.append(Indicador(
+            definicao.nome.replace("{grupo}", colunas[-1]), definicao.area, calculo.valor,
+            calculo.unidade, definicao.o_que_mede, definicao.formula, tuple(colunas),
+            calculo.detalhe))
+    return indicadores
+
+
 def gerar_relatorio(resultado: ResultadoTratamento) -> Relatorio:
     contexto = Contexto(resultado)
+    area = identificar_area(contexto.papeis)
     return Relatorio(
-        area=identificar_area(contexto.papeis),
+        area=area,
         papeis=contexto.papeis,
-        indicadores=kpis_gerais(contexto),
+        indicadores=kpis_gerais(contexto) + kpis_das_areas(contexto, area),
     )
