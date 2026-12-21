@@ -19,6 +19,7 @@ from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM
 from doctor_excel.qualidade import (
     e_erro_do_excel,
     e_vazio_disfarcado,
+    formas_padronizadas,
     limites_de_outlier,
     linhas_de_total,
 )
@@ -139,6 +140,7 @@ class Opcoes:
     converter_tipos: bool = True
     remover_linhas_duplicadas: bool = True
     limpar_outliers: bool = False
+    padronizar_variacoes: bool = True
 
 
 @dataclass
@@ -184,6 +186,21 @@ def _corrigir_celulas(dados, regra, corrigir, motivo, alteracoes):
             depois = corrigir(antes)
             alteracoes.append(Alteracao(int(dados.at[indice, COLUNA_LINHA_ORIGEM]), nome,
                                         antes, depois, motivo))
+            dados.at[indice, nome] = depois
+
+
+def _padronizar_variacoes(dados, alteracoes):
+    """'sudeste' e 'SUDESTE' viram 'Sudeste' (a forma mais usada na coluna)."""
+    for nome in (n for n in dados.columns if n != COLUNA_LINHA_ORIGEM):
+        coluna = dados[nome]
+        padrao = formas_padronizadas(coluna)
+        for indice in coluna.index[coluna.map(lambda v, p=padrao: isinstance(v, str)
+                                              and v.strip() in p)]:
+            antes = coluna.at[indice]
+            depois = padrao[antes.strip()]
+            linha = int(dados.at[indice, COLUNA_LINHA_ORIGEM])
+            alteracoes.append(Alteracao(linha, nome, antes, depois,
+                                        "variação de escrita padronizada (forma mais usada)"))
             dados.at[indice, nome] = depois
 
 
@@ -252,7 +269,8 @@ def tratar(bronze: pd.DataFrame, opcoes: Opcoes | None = None) -> ResultadoTrata
     """Leva a bronze para a silver aplicando as correções escolhidas, nesta ordem:
 
     1. linhas vazias e linhas de total saem primeiro, para não atrapalharem o resto;
-    2. espaços, vazios disfarçados e erros do Excel, para a conversão receber valores limpos;
+    2. espaços, vazios disfarçados, erros do Excel e variações de escrita ('sudeste' vira
+       'Sudeste'), para a conversão receber valores limpos;
     3. conversão de tipos;
     4. duplicadas por último, porque "Ana " e "Ana" só viram cópias depois de limpos;
     5. outliers, só se pedido.
@@ -278,6 +296,8 @@ def tratar(bronze: pd.DataFrame, opcoes: Opcoes | None = None) -> ResultadoTrata
     if opcoes.limpar_erros_do_excel:
         _corrigir_celulas(dados, e_erro_do_excel, lambda _: None,
                           "erro do Excel: virou vazio", alteracoes)
+    if opcoes.padronizar_variacoes:
+        _padronizar_variacoes(dados, alteracoes)
 
     if opcoes.converter_tipos:
         dados, tipos, conversoes = converter_tipos(dados)

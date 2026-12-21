@@ -55,7 +55,7 @@ def test_sem_variacoes_nao_aponta_nada():
 
 def test_tratamento_padroniza_para_a_forma_mais_usada():
     dados = _dados(Regiao=["Sudeste", "sudeste", "Sudeste", "SUDESTE", "Sul"])
-    resultado = tratar(dados, Opcoes(converter_tipos=False))
+    resultado = tratar(dados, Opcoes(converter_tipos=False, remover_linhas_duplicadas=False))
     assert list(resultado.dados["Regiao"]) == ["Sudeste", "Sudeste", "Sudeste", "Sudeste", "Sul"]
     mudancas = [a for a in resultado.alteracoes if "variação de escrita" in a.motivo]
     assert [(a.linha, a.antes, a.depois) for a in mudancas] == [
@@ -64,7 +64,7 @@ def test_tratamento_padroniza_para_a_forma_mais_usada():
 
 def test_empate_fica_com_a_forma_que_aparece_primeiro():
     dados = _dados(Regiao=["norte", "Norte"])
-    resultado = tratar(dados, Opcoes(converter_tipos=False))
+    resultado = tratar(dados, Opcoes(converter_tipos=False, remover_linhas_duplicadas=False))
     assert list(resultado.dados["Regiao"]) == ["norte", "norte"]
 
 
