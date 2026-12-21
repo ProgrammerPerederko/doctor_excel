@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import math
 import os
 import re
@@ -17,6 +18,7 @@ import sqlite3
 import time
 from collections import Counter, deque
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -31,7 +33,13 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from doctor_excel import correio
-from doctor_excel.banco import conexao_postgres, url_do_postgres
+from doctor_excel.banco import (
+    BancoInacessivel,
+    conexao_postgres,
+    fechar_pool,
+    url_do_postgres,
+    verificar_postgres,
+)
 from doctor_excel.contas import (
     DURACAO_DA_SESSAO,
     ContaJaExiste,
@@ -73,10 +81,28 @@ BANCO_PADRAO = Path("data") / "doctor_excel.sqlite"
 RETENCAO_DIAS = int(os.environ.get("DOCTOR_EXCEL_RETENCAO_DIAS", "7"))
 LIMITE_DE_ALTERACOES_NA_TELA = 500  # a lista completa vai na aba "Alterações" do Excel
 
+logger = logging.getLogger("doctor_excel")
+
+
+@asynccontextmanager
+async def ciclo_de_vida(_app: FastAPI):
+    """Ao ligar, com Postgres: testa a conexão uma vez. Se falhar, o site não sobe, e a
+    mensagem diz o que corrigir. Ao desligar: fecha o pool de conexões."""
+    if url := url_do_postgres():
+        try:
+            await run_in_threadpool(verificar_postgres, url)
+        except BancoInacessivel as erro:
+            logger.error("O site não vai subir: %s", erro)
+            raise
+    yield
+    fechar_pool()
+
+
 app = FastAPI(
     title="Doctor Excel",
     description="Diagnóstico, tratamento e KPIs de planilhas.",
     version="0.2.0",
+    lifespan=ciclo_de_vida,
 )
 
 
