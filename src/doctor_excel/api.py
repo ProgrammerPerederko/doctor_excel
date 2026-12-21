@@ -7,6 +7,7 @@ e para os testes.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import math
@@ -680,7 +681,7 @@ def _pagina(arquivo: str, titulo: str) -> HTMLResponse:
         conteudo = conteudo.replace("{{" + chave + "}}", html.escape(valor))
     pagina = (PASTA_PAGINAS / "_modelo.html").read_text("utf-8")
     pagina = pagina.replace("{{titulo}}", html.escape(titulo)).replace("{{conteudo}}", conteudo)
-    return HTMLResponse(pagina)
+    return HTMLResponse(_com_versoes(pagina))
 
 
 @app.get("/politica-de-privacidade", response_class=HTMLResponse)
@@ -905,4 +906,26 @@ def _exportar(conexao: sqlite3.Connection, conteudo: bytes, nome: str, opcoes: O
 
 # O site (HTML, CSS e JS) é servido pela própria API. Esta linha fica por ÚLTIMO:
 # as rotas acima têm prioridade, e qualquer outro endereço cai nos arquivos da pasta web.
+# ---------- página principal com os arquivos versionados ----------
+
+def _versao(arquivo: Path) -> str:
+    """Os 12 primeiros caracteres do hash do arquivo: muda sempre que o arquivo muda."""
+    return hashlib.sha256(arquivo.read_bytes()).hexdigest()[:12]
+
+
+def _com_versoes(html_da_pagina: str) -> str:
+    """Troca /app.js e /estilo.css por /app.js?v=<hash>. Um navegador que guardou a versão
+    antiga no cache nunca a reaproveita: para ele, o endereço novo é outro arquivo."""
+    for nome, atributo in (("estilo.css", "href"), ("app.js", "src")):
+        html_da_pagina = html_da_pagina.replace(
+            f'{atributo}="/{nome}"', f'{atributo}="/{nome}?v={_versao(PASTA_WEB / nome)}"')
+    return html_da_pagina
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/index.html", response_class=HTMLResponse, include_in_schema=False)
+def pagina_principal() -> HTMLResponse:
+    return HTMLResponse(_com_versoes((PASTA_WEB / "index.html").read_text("utf-8")))
+
+
 app.mount("/", StaticFiles(directory=PASTA_WEB, html=True), name="web")
