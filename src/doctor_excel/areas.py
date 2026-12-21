@@ -20,6 +20,9 @@ from doctor_excel.papeis import Papel
 class Area(StrEnum):
     LOGISTICA = "logística"
     VENDAS = "vendas"
+    FINANCEIRO = "financeiro"
+    ESTOQUE_E_COMPRAS = "estoque e compras"
+    RH = "RH"
 
 
 class Confianca(StrEnum):
@@ -38,6 +41,22 @@ _PERFIS: dict[Area, dict[Papel, int]] = {
     Area.VENDAS: {
         Papel.VENDEDOR: 3, Papel.PRECO_UNITARIO: 3, Papel.VALOR: 2, Papel.CLIENTE: 2,
         Papel.PRODUTO: 2, Papel.DATA_PEDIDO: 1, Papel.QUANTIDADE: 1, Papel.REGIAO: 1,
+    },
+    Area.FINANCEIRO: {
+        Papel.DATA_VENCIMENTO: 3, Papel.DATA_PAGAMENTO: 3, Papel.VALOR_PAGO: 2,
+        Papel.VALOR: 1, Papel.CLIENTE: 1, Papel.FORNECEDOR: 1,
+    },
+    # Estoque (saldo, mínimo, consumo) e compras (fornecedor, prazos) andam juntos:
+    # o pedido de compra existe para repor o estoque.
+    Area.ESTOQUE_E_COMPRAS: {
+        Papel.FORNECEDOR: 3, Papel.ESTOQUE: 3, Papel.ESTOQUE_MINIMO: 3, Papel.CONSUMO: 2,
+        Papel.CUSTO_UNITARIO: 2, Papel.PRODUTO: 1, Papel.DATA_PEDIDO: 1,
+        Papel.DATA_PREVISTA: 1, Papel.DATA_ENTREGA: 1, Papel.QUANTIDADE: 1,
+    },
+    Area.RH: {
+        Papel.COLABORADOR: 3, Papel.DATA_ADMISSAO: 3, Papel.DATA_DESLIGAMENTO: 3,
+        Papel.SALARIO: 3, Papel.CARGO: 2, Papel.FALTAS: 2, Papel.DEPARTAMENTO: 1,
+        Papel.DIAS_PREVISTOS: 1,
     },
 }
 MINIMO_DE_PONTOS = 3        # menos que isso é coincidência, não área

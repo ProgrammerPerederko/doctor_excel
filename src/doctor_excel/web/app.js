@@ -360,7 +360,7 @@ function desenharArea(area) {
   caixa.replaceChildren();
   if (!area) {
     caixa.append(elemento("h2", null, "Não reconhecemos a área desta planilha"),
-      elemento("p", "suave", "Mostrando os indicadores gerais. Hoje o Doctor Excel reconhece planilhas de logística e de vendas."));
+      elemento("p", "suave", "Mostrando os indicadores gerais. Hoje o Doctor Excel reconhece planilhas de logística, vendas, financeiro, estoque e compras, e RH."));
     return;
   }
   const topo = elemento("div", "area-topo");

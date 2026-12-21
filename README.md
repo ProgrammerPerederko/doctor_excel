@@ -85,7 +85,7 @@ planilha ──► bronze ──────────► qualidade ──► 
 | `exportacao.py` | Excel e CSV tratados, sem injeção de fórmula |
 | `persistencia.py` + `sql/schema.sql` | banco SQLite com as camadas, o diagnóstico e as alterações |
 | `papeis.py` | o que cada coluna representa (data de entrega, frete, cliente...) |
-| `areas.py` | de que área é a planilha (logística, vendas) |
+| `areas.py` | de que área é a planilha (logística, vendas, financeiro, estoque e compras, RH) |
 | `indicadores.py` | camada gold: catálogo de KPIs por área e sugestões |
 | `api.py` + `web/` | API (FastAPI): `/diagnostico`, `/tratamento`, `/tratamento/download`, `/contas`, `/sessao`; e o site |
 | `contas.py` | cadastro, login e sessão |
@@ -119,6 +119,9 @@ Para testar com uma planilha cheia de defeitos colocados de propósito:
 ```bash
 python exemplos/gerar_vendas_zuadas.py    # planilha de vendas
 python exemplos/gerar_entregas_zuadas.py  # controle de entregas (logística)
+python exemplos/gerar_contas_a_receber_zuadas.py  # contas a receber (financeiro)
+python exemplos/gerar_estoque_zuado.py            # posição de estoque
+python exemplos/gerar_colaboradores_zuados.py     # cadastro de colaboradores (RH)
 ```
 
 Usando direto no Python:
@@ -332,7 +335,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - [x] Fase 2b — Qualidade de conteúdo
 - [x] Fase 3 — Tratamento (silver)
 - [x] Fase 4 — Persistência em SQLite
-- [x] Fase 5 — Análises e KPIs (gold): logística e vendas *(próximas áreas: financeiro, estoque e compras, RH)*
+- [x] Fase 5 — Análises e KPIs (gold): logística, vendas, financeiro, estoque e compras, RH
 - [x] Fase 6 — API + site
 - [x] Fase 7 — Deploy na nuvem (Cloud Run + Supabase) com entrega contínua
 
