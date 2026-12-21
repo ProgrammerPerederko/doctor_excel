@@ -4,6 +4,8 @@
 
 Recebe uma planilha bagunçada, aponta cada problema e a linha onde ele está, e devolve a planilha tratada com o registro de tudo o que mudou.
 
+**🌐 No ar:** [doctor-excel-987338165248.southamerica-east1.run.app](https://doctor-excel-987338165248.southamerica-east1.run.app) · Google Cloud Run + Supabase, os dois em São Paulo
+
 ## O problema
 Planilhas com problemas deixam qualquer análise de dados lenta: cabeçalho fora do lugar, linhas duplicadas, números salvos como texto e datas em formatos diferentes. Hoje esse tratamento é feito à mão, e um erro que passa despercebido distorce os indicadores.
 
@@ -223,6 +225,93 @@ Um teste confere que `schema.sql` (SQLite) e `schema_postgres.sql` têm as mesma
 - As planilhas guardadas têm um teto, `DOCTOR_EXCEL_ESPACO_MB` (padrão 150 MB de dados). Passou, as mais antigas saem primeiro; a que acabou de chegar nunca sai.
 - `/saude` mostra quanto do teto está em uso (`espaco_planilhas_percentual`).
 
+## Deploy no Google Cloud Run
+
+O site roda no **Cloud Run**, em **São Paulo** (`southamerica-east1`), na mesma cidade do banco no Supabase. **Cada merge na `main` vira um deploy**: o Cloud Build constrói a imagem pelo `Dockerfile` e publica uma revisão nova.
+
+### Arquitetura
+
+```
+GitHub (main) ──merge──▶ Cloud Build ──imagem──▶ Cloud Run (São Paulo) ──▶ Supabase Postgres (São Paulo)
+                         (Dockerfile)            1 instância, 1 GiB        schema doctor_excel, RLS ligado
+                                                       │
+                                                       └──▶ Gmail (SMTP) — e-mails de confirmação
+```
+
+### Passo a passo (do zero)
+
+1. **Projeto próprio no Google Cloud** (`doctor-excel`), separado de outros projetos: permissões, custos e dados isolados.
+2. **Faturamento** vinculado ao projeto e **dois orçamentos**:
+   - `doctor-excel`: **limite de gastos** no Cloud Run (R$ 5/mês). Ao chegar no valor, o serviço é pausado em vez de gerar cobrança.
+   - `doctor-excel-alertas`: **somente alertas** (50%, 90% e 100%) no projeto inteiro, cobrindo Cloud Build e Artifact Registry.
+3. **Segredos no Secret Manager**, nunca como variável comum (variável comum aparece para quem tem acesso ao projeto):
+
+   | Secret | Conteúdo |
+   |---|---|
+   | `doctor-excel-database-url` | URL do Session pooler do Supabase, com a senha e `?sslmode=require` |
+   | `doctor-excel-smtp-senha` | senha de app do Gmail |
+
+4. **Permissões da conta de serviço** `NUMERO-compute@developer.gserviceaccount.com`. Em projetos novos ela vem sem papéis; sem eles, o build fica parado em "QUEUED" e a revisão não lê os secrets:
+
+   | Onde | Papel | Para quê |
+   |---|---|---|
+   | em **cada secret** (não no projeto) | Acessador de secrets do Secret Manager | o site lê só os dois secrets de que precisa |
+   | IAM do projeto | Conta de serviço do Cloud Build | construir a imagem e gravar os logs |
+   | IAM do projeto | Administrador do Cloud Run | publicar as revisões |
+   | IAM do projeto | Usuário da conta de serviço | publicar a revisão rodando com essa conta |
+
+5. **Cloud Run → Conectar repositório** (Developer Connect): GitHub, acesso **só ao repositório `doctor_excel`**, branch `^main$`, build por **Dockerfile** (`/Dockerfile`).
+6. **Configuração do serviço**:
+
+   | Campo | Valor | Por quê |
+   |---|---|---|
+   | Nome | `doctor-excel` | define a URL: `https://doctor-excel-NUMERO.southamerica-east1.run.app` |
+   | Região | `southamerica-east1` | perto do banco e dos usuários |
+   | Autenticação | acesso público | é um site aberto |
+   | Faturamento | por solicitação | só cobra enquanto atende |
+   | Instâncias | mínimo **0**, máximo **1** | sem custo parado; os limites de envio e de login ficam na memória de uma instância só |
+   | Memória / CPU | **1 GiB** / 1 | o pandas precisa de memória |
+   | Simultaneidade | 20 | o pandas usa muita CPU: melhor enfileirar do que travar |
+   | Porta / tempo limite | 8080 / 300 s | |
+
+7. **Variáveis de ambiente**:
+
+   | Variável | Valor |
+   |---|---|
+   | `DOCTOR_EXCEL_URL_PUBLICA` | `https://doctor-excel-987338165248.southamerica-east1.run.app` |
+   | `DOCTOR_EXCEL_CABECALHO_DO_IP` | `x-forwarded-for` |
+   | `DOCTOR_EXCEL_SMTP_HOST` | `smtp.gmail.com` |
+   | `DOCTOR_EXCEL_SMTP_PORTA` | `587` |
+   | `DOCTOR_EXCEL_SMTP_USUARIO` | `doctorexceloficial@gmail.com` |
+   | `DOCTOR_EXCEL_SMTP_REMETENTE` | `Doctor Excel <doctorexceloficial@gmail.com>` |
+   | `DOCTOR_EXCEL_DATABASE_URL` | secret `doctor-excel-database-url` |
+   | `DOCTOR_EXCEL_SMTP_SENHA` | secret `doctor-excel-smtp-senha` |
+
+   `DOCTOR_EXCEL_PRODUCAO=1` já vem ligado no `Dockerfile`. Sem alguma das variáveis acima, o site **não sobe** e o log diz qual falta.
+
+### IP do visitante no Cloud Run
+
+O Cloud Run **acrescenta** o IP verdadeiro no fim do `X-Forwarded-For`; o que vier antes foi mandado pelo próprio visitante. Com `DOCTOR_EXCEL_CABECALHO_DO_IP=x-forwarded-for`, o site usa só o **último** IP. Teste feito em produção, mandando 21 envios com um `X-Forwarded-For` falso diferente em cada:
+
+```powershell
+1..21 | % { curl.exe -s -o NUL -w "%{http_code} " -H "X-Forwarded-For: 10.0.0.$_" -F "arquivo=@teste.csv" $url }
+# 200 × 20, depois 429: os IPs falsos foram ignorados e o limite valeu
+```
+
+### Trocar uma senha (rotação)
+
+1. **Secret Manager** → o secret → **Nova versão** com o valor novo.
+2. **Cloud Run** → **Editar e implantar nova revisão** → aponte o secret para a versão nova → **Implantar**. (O site só lê o secret quando sobe.)
+3. Desative a versão antiga do secret.
+
+### Conferindo depois do deploy
+
+| Rota | Esperado |
+|---|---|
+| `/saude` | `{"status":"ok","espaco_planilhas_percentual":…}` (passa pelo banco) |
+| `/docs`, `/redoc`, `/openapi.json` | 404 (modo produção) |
+| `/` | tela de entrada, com Termos e Política no rodapé |
+
 ## Como o diagnóstico classifica os problemas
 Cada problema tem uma **dimensão** (completude, unicidade, validade, consistência ou acurácia) e uma **gravidade**:
 
@@ -243,7 +332,7 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 - [x] Fase 4 — Persistência em SQLite
 - [x] Fase 5 — Análises e KPIs (gold): logística e vendas *(próximas áreas: financeiro, estoque e compras, RH)*
 - [x] Fase 6 — API + site
-- [ ] Fase 7 — Deploy na nuvem
+- [x] Fase 7 — Deploy na nuvem (Cloud Run + Supabase) com entrega contínua
 
 ## Como o projeto é desenvolvido
 - **Testes antes do código:** cada funcionalidade começa por um teste que falha. São mais de 140 testes, incluindo um de ponta a ponta com a planilha de exemplo.
