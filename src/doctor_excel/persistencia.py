@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -76,7 +77,13 @@ _COLUNAS_NOVAS = (
     ("usuarios", "email_confirmado_em", "TEXT"),
     ("usuarios", "termos_versao", "TEXT"),
     ("usuarios", "termos_aceitos_em", "TEXT"),
+    ("arquivos", "tamanho_bytes", "INTEGER NOT NULL DEFAULT 0"),
 )
+
+# Teto para as planilhas guardadas (camadas bronze e silver). Passou, as mais antigas
+# saem primeiro. 150 MB de dados deixam folga nos 500 MB do Supabase grátis, que ainda
+# guardam índices, contas e histórico.
+ESPACO_MAXIMO_BYTES = int(os.environ.get("DOCTOR_EXCEL_ESPACO_MB", "150")) * 1024 * 1024
 
 
 def criar_banco(conexao: sqlite3.Connection) -> None:
@@ -120,12 +127,38 @@ def salvar_arquivo(conexao: sqlite3.Connection, planilha: PlanilhaBruta) -> int:
          planilha.ingerido_em.isoformat(), json.dumps(colunas, ensure_ascii=False)))
     (arquivo_id,) = cursor.fetchone()
     posicoes = [i for i, n in enumerate(dados.columns) if n != COLUNA_LINHA_ORIGEM]
+    linhas = [(arquivo_id, int(linha[COLUNA_LINHA_ORIGEM]), _codificar_lista(linha.iloc[posicoes]))
+              for _, linha in dados.iterrows()]
     conexao.executemany(
-        "INSERT INTO linhas_bronze (arquivo_id, linha_origem, valores) VALUES (?, ?, ?)",
-        ((arquivo_id, int(linha[COLUNA_LINHA_ORIGEM]),
-          _codificar_lista(linha.iloc[posicoes]))
-         for _, linha in dados.iterrows()))
+        "INSERT INTO linhas_bronze (arquivo_id, linha_origem, valores) VALUES (?, ?, ?)", linhas)
+    _somar_tamanho(conexao, arquivo_id, sum(len(valores) for _, _, valores in linhas))
     return arquivo_id
+
+
+def _somar_tamanho(conexao: sqlite3.Connection, arquivo_id: int, bytes_: int) -> None:
+    conexao.execute("UPDATE arquivos SET tamanho_bytes = tamanho_bytes + ? WHERE id = ?",
+                    (bytes_, arquivo_id))
+
+
+def espaco_usado(conexao: sqlite3.Connection) -> int:
+    """Quanto as planilhas guardadas ocupam, em bytes de dados."""
+    (total,) = conexao.execute("SELECT COALESCE(SUM(tamanho_bytes), 0) FROM arquivos").fetchone()
+    return int(total)
+
+
+def respeitar_teto(conexao: sqlite3.Connection, manter: int) -> int:
+    """Apaga as planilhas mais antigas até caber no teto. A planilha `manter` (a que
+    acabou de chegar) nunca sai. Devolve quantas foram apagadas."""
+    apagadas = 0
+    while espaco_usado(conexao) > ESPACO_MAXIMO_BYTES:
+        linha = conexao.execute(
+            "SELECT id FROM arquivos WHERE id <> ? ORDER BY ingerido_em, id LIMIT 1",
+            (manter,)).fetchone()
+        if linha is None:
+            break
+        conexao.execute("DELETE FROM arquivos WHERE id = ?", linha)
+        apagadas += 1
+    return apagadas
 
 
 def carregar_bronze(conexao: sqlite3.Connection, arquivo_id: int) -> pd.DataFrame:
@@ -174,16 +207,20 @@ def salvar_tratamento(conexao: sqlite3.Connection, arquivo_id: int, opcoes: Opco
         (arquivo_id, opcoes_em_json(opcoes), json.dumps(colunas, ensure_ascii=False)))
     (tratamento_id,) = cursor.fetchone()
     nomes = [c["nome"] for c in colunas]
+    silver = [(tratamento_id, posicao, int(linha[COLUNA_LINHA_ORIGEM]),
+               _codificar_lista(linha[nomes]))
+              for posicao, (_, linha) in enumerate(dados.iterrows())]
     conexao.executemany(
         "INSERT INTO linhas_silver (tratamento_id, posicao, linha_origem, valores) "
-        "VALUES (?, ?, ?, ?)",
-        ((tratamento_id, posicao, int(linha[COLUNA_LINHA_ORIGEM]), _codificar_lista(linha[nomes]))
-         for posicao, (_, linha) in enumerate(dados.iterrows())))
+        "VALUES (?, ?, ?, ?)", silver)
+    alteracoes = [(tratamento_id, a.linha, a.coluna, _codificar(a.antes), _codificar(a.depois),
+                   a.motivo) for a in resultado.alteracoes]
     conexao.executemany(
         "INSERT INTO alteracoes (tratamento_id, linha, coluna, antes, depois, motivo) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        ((tratamento_id, a.linha, a.coluna, _codificar(a.antes), _codificar(a.depois), a.motivo)
-         for a in resultado.alteracoes))
+        "VALUES (?, ?, ?, ?, ?, ?)", alteracoes)
+    _somar_tamanho(conexao, arquivo_id,
+                   sum(len(linha[3]) for linha in silver)
+                   + sum(len(str(a[3])) + len(str(a[4])) + len(a[5]) for a in alteracoes))
     return tratamento_id
 
 
@@ -256,6 +293,9 @@ def processar(conexao: sqlite3.Connection, conteudo: bytes, nome_arquivo: str,
         if tratamento_novo:
             resultado = tratar(carregar_bronze(conexao, arquivo_id), opcoes)
             tratamento_id = salvar_tratamento(conexao, arquivo_id, opcoes, resultado)
+
+        if arquivo_novo or tratamento_novo:
+            respeitar_teto(conexao, manter=arquivo_id)
 
     return Processamento(
         arquivo_id=arquivo_id,

@@ -17,7 +17,7 @@ import re
 import sqlite3
 import time
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, date, datetime
@@ -63,10 +63,12 @@ from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, reg
 from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
 from doctor_excel.persistencia import (
+    ESPACO_MAXIMO_BYTES,
     Processamento,
     apagar_antigos,
     carregar_problemas,
     criar_banco,
+    espaco_usado,
     processar,
 )
 from doctor_excel.qualidade import Gravidade, Problema, diagnosticar
@@ -84,10 +86,52 @@ LIMITE_DE_ALTERACOES_NA_TELA = 500  # a lista completa vai na aba "Alterações"
 logger = logging.getLogger("doctor_excel")
 
 
+def em_producao(ambiente: Mapping[str, str]) -> bool:
+    return ambiente.get("DOCTOR_EXCEL_PRODUCAO", "").strip().lower() in {"1", "sim", "true"}
+
+
+def problemas_de_producao(ambiente: Mapping[str, str]) -> list[str]:
+    """O que falta para rodar em produção. Fora de produção, nada é exigido.
+
+    Cada item é algo que, esquecido, quebra o site sem ninguém perceber: links de
+    confirmação apontando para o PC de quem fez o deploy, contas num SQLite que some a
+    cada deploy, e-mails que nunca saem, limites de envio valendo para todos juntos."""
+    if not em_producao(ambiente):
+        return []
+    problemas = []
+    if not ambiente.get("DOCTOR_EXCEL_URL_PUBLICA", "").startswith("https://"):
+        problemas.append("DOCTOR_EXCEL_URL_PUBLICA precisa ser o endereço do site, com https://"
+                         " (os links de confirmação do e-mail usam esse endereço).")
+    if not ambiente.get("DOCTOR_EXCEL_DATABASE_URL"):
+        problemas.append("DOCTOR_EXCEL_DATABASE_URL precisa apontar para o Postgres (Supabase):"
+                         " o disco da hospedagem é apagado a cada deploy.")
+    if not ambiente.get("DOCTOR_EXCEL_SMTP_HOST"):
+        problemas.append("DOCTOR_EXCEL_SMTP_HOST precisa estar configurado: sem ele, os e-mails"
+                         " de confirmação não saem.")
+    if not ambiente.get("DOCTOR_EXCEL_CABECALHO_DO_IP"):
+        problemas.append("DOCTOR_EXCEL_CABECALHO_DO_IP precisa dizer qual cabeçalho do proxy da"
+                         " hospedagem traz o IP do visitante (no Fly.io, fly-client-ip). Sem"
+                         " isso, o limite de envios vale para todos os visitantes juntos.")
+    return problemas
+
+
+def opcoes_da_documentacao(ambiente: Mapping[str, str]) -> dict[str, str | None]:
+    """Em produção, /docs, /redoc e /openapi.json ficam desligados: o mapa completo da
+    API não precisa estar aberto para qualquer pessoa."""
+    if em_producao(ambiente):
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {"docs_url": "/docs", "redoc_url": "/redoc", "openapi_url": "/openapi.json"}
+
+
 @asynccontextmanager
 async def ciclo_de_vida(_app: FastAPI):
-    """Ao ligar, com Postgres: testa a conexão uma vez. Se falhar, o site não sobe, e a
-    mensagem diz o que corrigir. Ao desligar: fecha o pool de conexões."""
+    """Ao ligar: em produção, confere a configuração; com Postgres, testa a conexão uma
+    vez. Se algo falhar, o site não sobe, e a mensagem diz o que corrigir. Ao desligar:
+    fecha o pool de conexões."""
+    if problemas := problemas_de_producao(os.environ):
+        for problema in problemas:
+            logger.error("Configuração de produção: %s", problema)
+        raise RuntimeError("Configuração de produção incompleta: " + " | ".join(problemas))
     if url := url_do_postgres():
         try:
             await run_in_threadpool(verificar_postgres, url)
@@ -103,6 +147,7 @@ app = FastAPI(
     description="Diagnóstico, tratamento e KPIs de planilhas.",
     version="0.2.0",
     lifespan=ciclo_de_vida,
+    **opcoes_da_documentacao(os.environ),
 )
 
 
@@ -494,8 +539,42 @@ class ProtecaoCsrf:
         return not host_da_origem or host_da_origem != cabecalhos.get(b"host", b"").decode()
 
 
+# ---------- proxy da hospedagem ----------
+
+class ProxyConfiavel:
+    """IP do visitante e HTTPS, quando o site roda atrás do proxy da hospedagem.
+
+    Na hospedagem, quem conecta no site é o proxy: sem isto, todos os visitantes teriam o
+    mesmo IP (o limite de envios valeria para todos juntos) e o site acharia que está em
+    http (o cookie da sessão sairia sem "Secure" e o HSTS não seria enviado).
+
+    DOCTOR_EXCEL_CABECALHO_DO_IP diz qual cabeçalho o PROXY preenche com o IP verdadeiro
+    (no Fly.io, "fly-client-ip"). Os outros cabeçalhos, como o X-Forwarded-For, o próprio
+    visitante pode inventar: são ignorados. Se o cabeçalho escolhido for o
+    X-Forwarded-For, vale o último IP, que é o que o proxy acrescentou.
+    Sem a variável (no seu PC), nada muda: nenhum cabeçalho é levado em conta.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        nome = os.environ.get("DOCTOR_EXCEL_CABECALHO_DO_IP", "").strip().lower()
+        if scope["type"] == "http" and nome:
+            cabecalhos = dict(scope["headers"])
+            if valor := cabecalhos.get(nome.encode(), b"").decode("latin-1"):
+                ip = valor.split(",")[-1].strip()
+                scope = {**scope, "client": (ip, 0)}
+            if cabecalhos.get(b"x-forwarded-proto", b"").decode("latin-1").strip() == "https":
+                scope = {**scope, "scheme": "https"}
+        await self.app(scope, receive, send)
+
+
 app.add_middleware(ProtecaoCsrf)
-app.add_middleware(CabecalhosDeSeguranca)  # o último adicionado fica por fora de todos
+app.add_middleware(CabecalhosDeSeguranca)
+# O último adicionado fica por fora de todos: o IP e o HTTPS já estão certos quando os
+# outros (limite de envios, cabeçalhos de segurança) olham para eles.
+app.add_middleware(ProxyConfiavel)
 
 
 async def ler_com_limite(arquivo: UploadFile) -> bytes:
@@ -788,9 +867,12 @@ def privacidade() -> dict[str, int]:
 
 
 @app.get("/saude")
-def saude() -> dict[str, str]:
-    """Health check: serviços de nuvem chamam esta rota para saber se a API está viva."""
-    return {"status": "ok"}
+def saude(conexao: Conexao) -> dict[str, str | int]:
+    """Health check: a hospedagem chama esta rota para saber se o site está vivo. Passa
+    pelo banco, então também avisa se o banco caiu. Mostra quanto do teto de espaço das
+    planilhas está em uso (o número, sem nada sobre as planilhas)."""
+    usado = espaco_usado(conexao) / ESPACO_MAXIMO_BYTES * 100
+    return {"status": "ok", "espaco_planilhas_percentual": min(100, round(usado))}
 
 
 @app.post("/diagnostico", response_model=DiagnosticoSaida)

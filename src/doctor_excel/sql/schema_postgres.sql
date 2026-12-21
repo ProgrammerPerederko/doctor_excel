@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS arquivos (
     nome            TEXT    NOT NULL,
     linha_cabecalho INTEGER NOT NULL,
     ingerido_em     TEXT    NOT NULL,   -- ISO 8601, em UTC
-    colunas         TEXT    NOT NULL    -- lista JSON com os nomes, na ordem
+    colunas         TEXT    NOT NULL,   -- lista JSON com os nomes, na ordem
+    tamanho_bytes   BIGINT NOT NULL DEFAULT 0  -- quanto as camadas bronze e silver ocupam
 );
 
 -- A retenção apaga os arquivos mais antigos que o prazo: o índice deixa essa busca rápida.

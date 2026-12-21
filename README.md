@@ -144,6 +144,10 @@ for sugestao in relatorio.sugestoes:
 | Variável | Padrão | Para quê |
 |---|---|---|
 | `DOCTOR_EXCEL_DATABASE_URL` | (vazio) | URL do Postgres (Supabase). Definida, o site usa Postgres com pool de conexões; vazia, usa SQLite. **Contém a senha do banco: só no `.env` ou nas variáveis do servidor** |
+| `DOCTOR_EXCEL_PRODUCAO` | (vazio) | `1` liga o modo produção (ver **Produção**) |
+| `DOCTOR_EXCEL_CABECALHO_DO_IP` | (vazio) | cabeçalho do proxy com o IP do visitante (Fly.io: `fly-client-ip`) |
+| `DOCTOR_EXCEL_MAXIMO_DE_LINHAS` | `50000` | linhas por planilha |
+| `DOCTOR_EXCEL_ESPACO_MB` | `150` | teto para as planilhas guardadas |
 | `DOCTOR_EXCEL_CONEXOES` | `5` | tamanho máximo do pool de conexões com o Postgres |
 | `DOCTOR_EXCEL_BANCO` | `data/doctor_excel.sqlite` | onde fica o banco SQLite (quando não há `DOCTOR_EXCEL_DATABASE_URL`) |
 | `DOCTOR_EXCEL_ENVIOS_POR_MINUTO` | `20` | quantos envios cada IP pode fazer por minuto |
@@ -196,6 +200,28 @@ No desenvolvimento e nos testes, o banco é um arquivo SQLite. Em produção, é
 DOCTOR_EXCEL_TESTE_POSTGRES=postgresql://postgres@127.0.0.1:5432/postgres pytest
 ```
 Um teste confere que `schema.sql` (SQLite) e `schema_postgres.sql` têm as mesmas tabelas e colunas.
+
+## Produção
+
+**Imagem Docker.** O `Dockerfile` instala as dependências pelo lock (`--require-hashes`), roda com um usuário sem privilégios, em 1 processo (os limites ficam na memória) e já liga o modo produção. A CI constrói a imagem e sobe o container contra um Postgres a cada PR.
+
+**Modo produção** (`DOCTOR_EXCEL_PRODUCAO=1`, ligado na imagem):
+- `/docs`, `/redoc` e `/openapi.json` desligados;
+- o site **não sobe** sem o que a produção precisa, e diz o que falta:
+
+| Variável | Para quê |
+|---|---|
+| `DOCTOR_EXCEL_URL_PUBLICA` | endereço do site, com `https://` (links do e-mail) |
+| `DOCTOR_EXCEL_DATABASE_URL` | Postgres do Supabase (o disco da hospedagem some a cada deploy) |
+| `DOCTOR_EXCEL_SMTP_*` | envio dos e-mails de confirmação |
+| `DOCTOR_EXCEL_CABECALHO_DO_IP` | cabeçalho em que o proxy da hospedagem põe o IP do visitante (Fly.io: `fly-client-ip`) |
+
+**Atrás do proxy da hospedagem.** O IP do visitante vem **só** do cabeçalho configurado em `DOCTOR_EXCEL_CABECALHO_DO_IP`, que o proxy preenche. O `X-Forwarded-For` que o próprio visitante manda é ignorado (senão, trocar esse cabeçalho a cada envio furaria o limite). O `X-Forwarded-Proto: https` do proxy liga o cookie `Secure` e o HSTS.
+
+**Espaço do banco.** O Supabase grátis tem 500 MB, e o banco fica só leitura se passar disso.
+- Planilhas acima de `DOCTOR_EXCEL_MAXIMO_DE_LINHAS` (padrão 50.000) são recusadas.
+- As planilhas guardadas têm um teto, `DOCTOR_EXCEL_ESPACO_MB` (padrão 150 MB de dados). Passou, as mais antigas saem primeiro; a que acabou de chegar nunca sai.
+- `/saude` mostra quanto do teto está em uso (`espaco_planilhas_percentual`).
 
 ## Como o diagnóstico classifica os problemas
 Cada problema tem uma **dimensão** (completude, unicidade, validade, consistência ou acurácia) e uma **gravidade**:
