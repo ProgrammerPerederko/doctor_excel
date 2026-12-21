@@ -34,6 +34,7 @@ const TITULOS = {
   vazio_disfarcado: "Vazio disfarçado",
   erro_do_excel: "Erro de fórmula do Excel",
   espaco_sobrando: "Espaço sobrando",
+  variacao_de_escrita: "Mesmo valor escrito de jeitos diferentes",
   data_em_formato_diferente: "Data em formato diferente",
   valor_nao_data: "Texto numa coluna de datas",
   outlier: "Valor muito fora do padrão",

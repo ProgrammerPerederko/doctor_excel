@@ -12,6 +12,7 @@ acurácia (valor suspeito de estar errado).
 from __future__ import annotations
 
 import re
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import date
@@ -396,6 +397,71 @@ class EspacosSobrando(Verificacao):
         return valor != valor.strip()
 
 
+def chave_de_variacao(texto: str) -> str:
+    """Forma de comparar textos que, para uma pessoa, são o mesmo valor: sem diferença
+    de maiúsculas, de acentos ou de espaços repetidos. 'SÃO  Paulo' -> 'sao paulo'."""
+    sem_acento = "".join(c for c in unicodedata.normalize("NFKD", texto)
+                         if not unicodedata.combining(c))
+    return " ".join(sem_acento.casefold().split())
+
+
+def _pode_variar(valor: object) -> bool:
+    """Só textos com letras: números, datas, vazios disfarçados e erros do Excel têm
+    as suas próprias verificações."""
+    return (isinstance(valor, str) and any(c.isalpha() for c in valor)
+            and not _tem_verificacao_propria(valor) and not _e_numero(valor))
+
+
+def formas_padronizadas(serie: pd.Series) -> dict[str, str]:
+    """Para cada forma de escrever que precisa mudar, a forma padrão do grupo.
+
+    A forma padrão é a mais usada na coluna; no empate, a que aparece primeiro.
+    Compara depois de tirar os espaços das pontas: 'Ana ' e 'Ana' são problema de
+    espaço sobrando, não de escrita.
+    """
+    grupos: dict[str, dict[str, int]] = {}
+    for valor in serie:
+        if _pode_variar(valor):
+            forma = valor.strip()
+            formas = grupos.setdefault(chave_de_variacao(forma), {})
+            formas[forma] = formas.get(forma, 0) + 1
+    padrao: dict[str, str] = {}
+    for formas in grupos.values():
+        if len(formas) > 1:
+            mais_usada = max(formas, key=formas.get)  # no empate, max fica com a primeira
+            padrao.update({f: mais_usada for f in formas if f != mais_usada})
+    return padrao
+
+
+class VariacoesDeEscrita(Verificacao):
+    """'Sudeste', 'sudeste' e 'SUDESTE' viram três barras num gráfico e três linhas
+    numa tabela dinâmica, e cada uma mostra só uma parte do total."""
+
+    def verificar(self, dados):
+        problemas = []
+        for nome, serie in _colunas_de_dados(dados):
+            padrao = formas_padronizadas(serie)
+            if not padrao:
+                continue
+            mascara = serie.map(lambda v, p=padrao: isinstance(v, str) and v.strip() in p)
+            grupos: dict[str, list[str]] = {}
+            for forma, mais_usada in padrao.items():
+                grupos.setdefault(mais_usada, [mais_usada]).append(forma)
+            exemplos = "; ".join(_juntar([f"'{f}'" for f in formas])
+                                 for formas in list(grupos.values())[:EXEMPLOS_NA_DESCRICAO])
+            problemas.append(Problema(
+                "variacao_de_escrita",
+                f"{mascara.sum()} valor(es) escritos de jeitos diferentes, que viram "
+                f"categorias separadas (ex.: {exemplos})",
+                Dimensao.CONSISTENCIA, Gravidade.MEDIA, coluna=nome,
+                linhas=_linhas_origem(dados, mascara)))
+        return problemas
+
+
+def _juntar(itens: list[str]) -> str:
+    return itens[0] if len(itens) == 1 else ", ".join(itens[:-1]) + " e " + itens[-1]
+
+
 def linhas_de_total(dados: pd.DataFrame) -> pd.Series:
     """Linhas com a palavra total/subtotal/soma e pelo menos um número."""
     so_dados = _so_dados(dados)
@@ -537,8 +603,8 @@ VERIFICACOES: list[Verificacao] = [
     LinhasVazias(), ColunasVazias(), ColunasSemNome(),
     NomesRepetidos(), ColunasDuplicadas(), LinhasDuplicadas(),
     NumerosComoTexto(), ValoresNaoNumericos(), VaziosDisfarcados(),
-    ErrosDoExcel(), EspacosSobrando(), LinhasDeTotal(), DatasEmFormatosDiferentes(),
-    Outliers(),
+    ErrosDoExcel(), EspacosSobrando(), VariacoesDeEscrita(), LinhasDeTotal(),
+    DatasEmFormatosDiferentes(), Outliers(),
 ]
 
 _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
