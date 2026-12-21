@@ -26,7 +26,16 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import pandas as pd
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -51,11 +60,13 @@ from doctor_excel.contas import (
     confirmar_email,
     criar_conta,
     criar_link_de_confirmacao,
+    criar_link_de_redefinicao,
     criar_sessao,
     dados_da_conta,
     encerrar_sessao,
     excluir_conta,
     normalizar_email,
+    redefinir_senha,
     usuario_da_sessao,
 )
 from doctor_excel.exportacao import exportar_csv, exportar_excel
@@ -744,6 +755,79 @@ def sair(request: Request, conexao: Conexao) -> Response:
     resposta = Response(status_code=204)
     resposta.delete_cookie(COOKIE_DA_SESSAO, path="/", httponly=True, samesite="lax")
     return resposta
+
+
+# ---------- esqueci minha senha ----------
+
+# No máximo 3 links por hora para cada e-mail: o formulário não vira fábrica de spam
+# contra a caixa de entrada de ninguém.
+pedidos_de_redefinicao = LimitadorDeEnvios(maximo=3, janela=60 * 60)
+RESPOSTA_DO_ESQUECI = {"detail": "Se houver uma conta com esse e-mail, mandamos um link para "
+                                 "criar uma senha nova. Ele vale por 30 minutos."}
+
+
+class EsqueciEntrada(BaseModel):
+    email: str
+
+
+class RedefinirEntrada(BaseModel):
+    token: str
+    senha: str
+
+
+def _enviar(mensagem: correio.Mensagem) -> None:
+    correio.enviar(mensagem)
+
+
+@app.post("/senha/esqueci", status_code=202)
+def esqueci_a_senha(dados: EsqueciEntrada, conexao: Conexao,
+                    tarefas: BackgroundTasks) -> dict[str, str]:
+    """A resposta é SEMPRE a mesma, com ou sem conta, dentro ou fora do limite: senão,
+    o formulário diria quem tem conta no site. O e-mail sai depois da resposta (em
+    segundo plano), para o tempo de resposta também não denunciar."""
+    email = normalizar_email(dados.email)
+    if pedidos_de_redefinicao.esperar(email) == 0:
+        criado = criar_link_de_redefinicao(conexao, email)
+        if criado:
+            usuario, token = criado
+            tarefas.add_task(_enviar, correio.Mensagem(
+                para=usuario.email,
+                assunto="Crie uma senha nova no Doctor Excel",
+                texto=(
+                    "Olá!\n\n"
+                    "Recebemos um pedido para criar uma senha nova na sua conta do Doctor Excel. "
+                    "Abra o link abaixo. Ele vale por 30 minutos e só pode ser usado uma vez:"
+                    f"\n\n{URL_PUBLICA}/#redefinir={token}\n\n"
+                    "Se não foi você que pediu, ignore este e-mail: a sua senha continua a mesma.\n"
+                ),
+            ))
+    return RESPOSTA_DO_ESQUECI
+
+
+@app.post("/senha/redefinir", response_model=ContaSaida)
+def criar_senha_nova(dados: RedefinirEntrada, request: Request, response: Response,
+                     conexao: Conexao, tarefas: BackgroundTasks) -> ContaSaida:
+    try:
+        usuario = redefinir_senha(conexao, dados.token, dados.senha)
+    except ErroDeConta as erro:
+        raise HTTPException(status_code=422, detail=str(erro)) from erro
+    if usuario is None:
+        raise HTTPException(status_code=400, detail="Esse link é inválido ou já venceu. Peça "
+                                                    "outro em \"Esqueci minha senha\".")
+    tentativas_de_login.liberar(usuario.email)
+    _gravar_sessao(response, request, criar_sessao(conexao, usuario))
+    tarefas.add_task(_enviar, correio.Mensagem(
+        para=usuario.email,
+        assunto="Sua senha do Doctor Excel foi alterada",
+        texto=(
+            "Olá!\n\n"
+            "A senha da sua conta no Doctor Excel acabou de ser alterada, e todas as sessões "
+            "abertas foram encerradas.\n\n"
+            f"Se não foi você, peça uma senha nova agora em {URL_PUBLICA} (\"Esqueci minha "
+            f"senha\") e escreva para {_contato_de_privacidade()}.\n"
+        ),
+    ))
+    return ContaSaida.de(usuario)
 
 
 # ---------- direitos do titular (LGPD, art. 18) ----------

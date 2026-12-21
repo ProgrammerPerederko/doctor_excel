@@ -128,3 +128,11 @@ CREATE INDEX IF NOT EXISTS idx_historico_usuario ON historico (usuario_id, id);
 CREATE INDEX IF NOT EXISTS idx_problemas_arquivo ON problemas (arquivo_id);
 CREATE INDEX IF NOT EXISTS idx_alteracoes_tratamento ON alteracoes (tratamento_id);
 CREATE INDEX IF NOT EXISTS idx_sessoes_usuario ON sessoes (usuario_id);
+
+-- Links de "esqueci minha senha". Só o hash do token; vale 30 minutos e uma vez só.
+CREATE TABLE IF NOT EXISTS redefinicoes_senha (
+    token_hash  TEXT    PRIMARY KEY,
+    usuario_id  INTEGER NOT NULL REFERENCES usuarios (id) ON DELETE CASCADE,
+    expira_em   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_redefinicoes_usuario ON redefinicoes_senha (usuario_id);

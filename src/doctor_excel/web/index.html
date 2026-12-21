@@ -79,11 +79,51 @@
           </label>
           <p id="entrada-erro" class="mensagem-erro" role="alert" hidden></p>
           <button type="submit" id="entrada-enviar" class="botao botao-primario">Entrar</button>
+          <button type="button" class="link-botao esqueci" data-acao="esqueci-senha">Esqueci minha senha</button>
         </form>
 
         <div class="separador"><span>ou</span></div>
         <button type="button" class="botao botao-secundario" data-acao="sem-conta">Continuar sem conta</button>
         <p class="suave centro">Sem conta, tudo funciona igual: diagnóstico, tratamento e download.</p>
+      </div>
+    </section>
+
+    <!-- Esqueci minha senha -->
+    <section id="tela-esqueci" class="tela" hidden aria-labelledby="titulo-esqueci">
+      <div class="cartao entrada">
+        <h1 id="titulo-esqueci" class="titulo-cartao">Esqueci minha senha</h1>
+        <p class="suave">Digite o e-mail da sua conta. Mandamos um link para você criar uma senha nova.</p>
+        <form id="form-esqueci" class="form-entrada" novalidate>
+          <label class="campo">
+            <span>E-mail</span>
+            <input id="esqueci-email" type="email" autocomplete="email" maxlength="254" inputmode="email" required>
+          </label>
+          <p id="esqueci-erro" class="mensagem-erro" role="alert" hidden></p>
+          <p id="esqueci-resultado" class="mensagem-sucesso" role="status" hidden></p>
+          <button type="submit" class="botao botao-primario">Enviar link</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Criar senha nova (link do e-mail) -->
+    <section id="tela-redefinir" class="tela" hidden aria-labelledby="titulo-redefinir">
+      <div class="cartao entrada">
+        <h1 id="titulo-redefinir" class="titulo-cartao">Criar senha nova</h1>
+        <p class="suave">Depois de salvar, todas as sessões abertas da sua conta serão encerradas.</p>
+        <form id="form-redefinir" class="form-entrada" novalidate>
+          <label class="campo">
+            <span>Senha nova</span>
+            <span class="campo-senha">
+              <input id="redefinir-senha" type="password" autocomplete="new-password" minlength="8" maxlength="128"
+                required aria-describedby="redefinir-dica">
+              <button type="button" class="mostrar-senha" data-acao="mostrar-senha" data-campo="redefinir-senha"
+                aria-pressed="false">Mostrar</button>
+            </span>
+            <span id="redefinir-dica" class="suave">Pelo menos 8 caracteres. Evite senhas comuns, como 12345678.</span>
+          </label>
+          <p id="redefinir-erro" class="mensagem-erro" role="alert" hidden></p>
+          <button type="submit" class="botao botao-primario">Salvar senha nova</button>
+        </form>
       </div>
     </section>
 

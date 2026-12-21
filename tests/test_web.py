@@ -227,6 +227,22 @@ def test_cada_grafico_tem_tabela(cliente):
     assert "Ver tabela" in js
 
 
+def test_tela_de_esqueci_minha_senha(cliente):
+    html = _html(cliente)
+    assert 'data-acao="esqueci-senha"' in html
+    assert 'id="form-esqueci"' in html
+    assert 'id="tela-redefinir"' in html
+    assert re.search(r'<input[^>]*id="redefinir-senha"[^>]*autocomplete="new-password"', html)
+    js = cliente.get("/app.js").text
+    assert '"/senha/esqueci"' in js and '"/senha/redefinir"' in js
+    assert "#redefinir=" in js or "redefinir=" in js
+
+
+def test_link_de_redefinicao_funciona_com_o_site_ja_aberto(cliente):
+    """Colar o link numa aba já aberta só muda o '#': sem recarregar a página."""
+    assert 'addEventListener("hashchange"' in cliente.get("/app.js").text
+
+
 def test_opcao_de_padronizar_variacoes(cliente):
     html = _html(cliente)
     assert re.search(r'<input type="checkbox" name="padronizar_variacoes" checked>', html)

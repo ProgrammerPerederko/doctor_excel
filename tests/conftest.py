@@ -50,11 +50,17 @@ def bronze():
 def _zerar_limite_de_envios():
     """Todos os testes enviam do mesmo "IP de teste". Sem zerar a contagem antes de
     cada teste, os envios de um teste estourariam o limite (#77) dos seguintes."""
-    from doctor_excel.api import limitador, reenvios_de_confirmacao, tentativas_de_login
+    from doctor_excel.api import (
+        limitador,
+        pedidos_de_redefinicao,
+        reenvios_de_confirmacao,
+        tentativas_de_login,
+    )
 
     limitador.zerar()
     tentativas_de_login.zerar()
     reenvios_de_confirmacao.zerar()
+    pedidos_de_redefinicao.zerar()
 
 
 
