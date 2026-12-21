@@ -71,3 +71,9 @@ def test_sem_dias_uteis_mostra_faltas_por_pessoa(bronze):
 
 def test_salario_nao_e_somado_como_codigo(kpis):
     assert "Total de Matrícula" not in kpis
+
+
+def test_kpis_gerais_que_enganariam_ficam_de_fora(kpis):
+    """Somar salário de quem já saiu ou agrupar pelo mês da admissão não diz nada."""
+    gerais = {nome for nome, i in kpis.items() if i.area == "geral"}
+    assert gerais == {"Registros"}

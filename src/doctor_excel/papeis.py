@@ -28,6 +28,10 @@ class Papel(StrEnum):
     DATA_EXPEDICAO = "data de expedição"
     DATA_PREVISTA = "data prevista de entrega"
     DATA_ENTREGA = "data de entrega"
+    DATA_VENCIMENTO = "data de vencimento"
+    DATA_PAGAMENTO = "data de pagamento"
+    DATA_ADMISSAO = "data de admissão"
+    DATA_DESLIGAMENTO = "data de desligamento"
     DATA = "data"
     # números
     VALOR = "valor"
@@ -36,15 +40,28 @@ class Papel(StrEnum):
     QUANTIDADE = "quantidade"
     QUANTIDADE_ENTREGUE = "quantidade entregue"
     PRECO_UNITARIO = "preço unitário"
+    VALOR_PAGO = "valor pago"
+    CUSTO_UNITARIO = "custo unitário"
+    ESTOQUE = "estoque"
+    ESTOQUE_MINIMO = "estoque mínimo"
+    CONSUMO = "consumo"
+    SALARIO = "salário"
+    FALTAS = "faltas"
+    DIAS_PREVISTOS = "dias previstos de trabalho"
     # identificadores
     PEDIDO = "pedido"
     NOTA_FISCAL = "nota fiscal"
+    CODIGO = "código"
     # categorias
     CLIENTE = "cliente"
     PRODUTO = "produto"
     REGIAO = "região"
     TRANSPORTADORA = "transportadora"
     VENDEDOR = "vendedor"
+    FORNECEDOR = "fornecedor"
+    COLABORADOR = "colaborador"
+    DEPARTAMENTO = "departamento"
+    CARGO = "cargo"
     STATUS = "status"
 
 
@@ -69,20 +86,39 @@ def _r(papel, tipos, padrao, exceto=None) -> _Regra:
 
 # Ordem importa: a primeira regra que bate vence.
 _REGRAS = (
+    _r(Papel.DATA_VENCIMENTO, D, r"\b(venc|vcto)"),
+    _r(Papel.DATA_ADMISSAO, D, r"\b(admiss|contratac)"),
+    _r(Papel.DATA_DESLIGAMENTO, D, r"\b(deslig|demiss|rescis)"),
     _r(Papel.DATA_PREVISTA, D, r"\b(previs|prometid|agendad|prazo)"),
+    _r(Papel.DATA_PAGAMENTO, D, r"\b(pagament|pgto|pagto|baixa|liquidac|quitac)"),
     _r(Papel.DATA_ENTREGA, D, r"\b(entreg|receb|chegada)"),
     _r(Papel.DATA_PEDIDO, D, r"\b(pedido|venda|compra|solicitac|ordem)"),
     _r(Papel.DATA_EXPEDICAO, D, r"\b(emissao|faturament|expedic|embarque|coleta|saida|nf\b|nota)"),
     _r(Papel.DATA, D, r""),  # qualquer outra coluna de datas
     _r(Papel.FRETE, N, r"\bfrete"),
+    _r(Papel.CUSTO_UNITARIO, N, r"\bcusto (unit|medio|un\b)|\bcmv unit"),
     _r(Papel.PRECO_UNITARIO, N, r"\bunitari|\b(preco|valor|vlr|vl) unit"),
     _r(Papel.PESO, N, r"\b(peso|kg|kilos?|quilos?|tonelad)"),
+    # "Estoque Mínimo" antes de "Estoque"; os dois antes de QUANTIDADE ("Qtd em Estoque")
+    _r(Papel.ESTOQUE_MINIMO, N, r"\b(estoque|saldo|qtd|qtde|quantidade) (minim|de seguranca)"
+       r"|\bponto de (pedido|reposicao)"),
+    _r(Papel.ESTOQUE, N, r"\b(estoque|em maos)\b|\bsaldo (fisico|atual|disponivel)"),
+    _r(Papel.CONSUMO, N, r"\b(consumo|demanda)"),
     _r(Papel.QUANTIDADE_ENTREGUE, N,
        r"\b(qtd|qtde|quant\w*) (entregue|atendid|recebid|faturad)"),
     _r(Papel.QUANTIDADE, N, r"\b(qtd|qtde|quant|volumes?|unidades|itens)"),
+    _r(Papel.SALARIO, N, r"\b(salari|remuneraca|proventos)"),
+    _r(Papel.FALTAS, N, r"\b(faltas?|ausencias?|absenteismo)\b"),
+    _r(Papel.DIAS_PREVISTOS, N, r"\bdias? (uteis|trabalhaveis|previstos|programados|de trabalho)"),
+    _r(Papel.VALOR_PAGO, N, r"\b(valor|vlr|vl) (pago|recebido|baixado|liquidado)\b"),
     _r(Papel.VALOR, N, r"\b(valor|vlr|vl|total|montante|preco|r)\b|\b(faturament|receita)"),
     _r(Papel.PEDIDO, N_OU_T, r"\b(pedido|ordem|order|po)\b", exceto=_NOME_DE_DATA),
     _r(Papel.NOTA_FISCAL, N_OU_T, r"\b(nf|nfe|nota|danfe)\b", exceto=_NOME_DE_DATA),
+    _r(Papel.CODIGO, N, r"\b(codigo|cod|id|matricula)\b"),  # número que identifica, não soma
+    _r(Papel.FORNECEDOR, T, r"\b(fornecedor|fabricante|credor|favorecido)"),
+    _r(Papel.COLABORADOR, T, r"\b(colaborador|funcionari|empregad)"),
+    _r(Papel.DEPARTAMENTO, T, r"\b(departamento|depto|setor|area|lotacao|centro de custo)\b"),
+    _r(Papel.CARGO, T, r"\b(cargo|funcao)\b"),
     _r(Papel.CLIENTE, T, r"\b(cliente|destinatari|comprador|razao social)"),
     _r(Papel.PRODUTO, T, r"\b(produto|item|material|sku|mercadoria)"),
     _r(Papel.REGIAO, T, r"\b(regiao|uf|estado|cidade|municipio|destino|rota|praca)\b"),
@@ -114,4 +150,12 @@ def papel_da_coluna(nome: str, tipo: TipoColuna) -> Papel | None:
 def reconhecer_papeis(tipos: dict[str, TipoColuna]) -> dict[str, Papel]:
     """Papel de cada coluna reconhecida. Colunas sem papel claro ficam de fora."""
     papeis = {nome: papel_da_coluna(nome, tipo) for nome, tipo in tipos.items()}
-    return {nome: papel for nome, papel in papeis.items() if papel is not None}
+    papeis = {nome: papel for nome, papel in papeis.items() if papel is not None}
+    # "Data de Recebimento" é a chegada da mercadoria na logística, mas, numa planilha
+    # com vencimento (contas a receber), é o dia em que o dinheiro entrou.
+    presentes = set(papeis.values())
+    if Papel.DATA_VENCIMENTO in presentes and Papel.DATA_PAGAMENTO not in presentes:
+        for nome, papel in papeis.items():
+            if papel is Papel.DATA_ENTREGA and "receb" in normalizar_nome(nome):
+                papeis[nome] = Papel.DATA_PAGAMENTO
+    return papeis

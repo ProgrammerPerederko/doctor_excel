@@ -7,7 +7,8 @@ dizer de onde veio.
 O relatório junta:
 - os KPIs gerais, que valem para qualquer planilha (registros, total,
   média, evolução por mês, ranking por categoria);
-- os KPIs da área identificada (logística, vendas), vindos de um catálogo.
+- os KPIs da área identificada (logística, vendas, financeiro, estoque e
+  compras, RH), vindos de um catálogo.
   Cada KPI do catálogo declara as colunas de que precisa (por papel) e só
   é calculado se a planilha tiver todas.
 """
@@ -33,9 +34,12 @@ MAXIMO_DE_OPCOES = 20
 MAXIMO_PROPORCAO_DE_UNICOS = 0.8
 
 _UNIDADE_POR_PAPEL = {Papel.VALOR: "R$", Papel.FRETE: "R$", Papel.PRECO_UNITARIO: "R$",
-                      Papel.PESO: "kg"}
-_IDENTIFICADORES = {Papel.PEDIDO, Papel.NOTA_FISCAL}  # número que não faz sentido somar
-_PREFERENCIA_DE_DATA = (Papel.DATA_PEDIDO, Papel.DATA_EXPEDICAO, Papel.DATA_ENTREGA, Papel.DATA)
+                      Papel.PESO: "kg", Papel.VALOR_PAGO: "R$", Papel.CUSTO_UNITARIO: "R$",
+                      Papel.SALARIO: "R$"}
+# número que não faz sentido somar
+_IDENTIFICADORES = {Papel.PEDIDO, Papel.NOTA_FISCAL, Papel.CODIGO}
+_PREFERENCIA_DE_DATA = (Papel.DATA_PEDIDO, Papel.DATA_EXPEDICAO, Papel.DATA_ENTREGA,
+                        Papel.DATA_VENCIMENTO, Papel.DATA_ADMISSAO, Papel.DATA)
 
 
 @dataclass(frozen=True)
@@ -464,6 +468,398 @@ CATALOGO += [
 ]
 
 
+# --- referência no tempo ---
+
+def _referencia(d: pd.DataFrame, *ignorar: str) -> pd.Timestamp | None:
+    """O "hoje" da planilha: a data mais recente que ela tem, fora as colunas ignoradas
+    (vencimentos e datas previstas, que podem estar no futuro). Usar a data do
+    computador faria o mesmo arquivo dar números diferentes a cada dia."""
+    datas = [d[c] for c in d.columns
+             if c not in ignorar and pd.api.types.is_datetime64_any_dtype(d[c])]
+    maior = max((serie.max() for serie in datas), default=pd.NaT)
+    return None if pd.isna(maior) else maior.normalize()
+
+
+def _soma(d, coluna, unidade="R$"):
+    return Calculo(_arredondar(d[coluna].sum()), unidade)
+
+
+def _por_mes(serie: pd.Series, datas: pd.Series) -> tuple[tuple[str, float | int], ...]:
+    por_mes = serie.groupby(datas.dt.to_period("M")).sum().sort_index()
+    return tuple((m.strftime("%m/%Y"), _arredondar(v)) for m, v in por_mes.items())
+
+
+# --- financeiro ---
+
+def _abertos(d, pagamento):
+    return d[d[pagamento].isna()]
+
+
+def _titulos_em_aberto(d, pagamento):
+    return Calculo(len(_abertos(d, pagamento)), "títulos")
+
+
+def _valor_em_aberto(d, valor, pagamento):
+    return Calculo(_arredondar(_abertos(d, pagamento)[valor].sum()), "R$")
+
+
+def _ja_vencidos(d, vencimento):
+    referencia = _referencia(d, vencimento)
+    if referencia is None:
+        return None
+    return d[d[vencimento].notna() & (d[vencimento].dt.normalize() < referencia)]
+
+
+def _valor_vencido(d, valor, vencimento, pagamento):
+    vencidos = _ja_vencidos(d, vencimento)
+    if vencidos is None:
+        return None
+    return Calculo(_arredondar(vencidos.loc[vencidos[pagamento].isna(), valor].sum()), "R$")
+
+
+def _inadimplencia(d, valor, vencimento, pagamento):
+    vencidos = _ja_vencidos(d, vencimento)
+    if vencidos is None or not vencidos[valor].sum():
+        return None
+    nao_pagos = vencidos.loc[vencidos[pagamento].isna(), valor].sum()
+    return Calculo(_arredondar(nao_pagos / vencidos[valor].sum() * 100), "%")
+
+
+def _pagos(d, vencimento, pagamento):
+    return d[d[vencimento].notna() & d[pagamento].notna()]
+
+
+def _em_dia(d, vencimento, pagamento):
+    pagos = _pagos(d, vencimento, pagamento)
+    if pagos.empty:
+        return None
+    return Calculo(_arredondar((_dias(pagos[pagamento], pagos[vencimento]) <= 0).mean() * 100),
+                   "%")
+
+
+def _atraso_de_pagamento(d, vencimento, pagamento):
+    pagos = _pagos(d, vencimento, pagamento)
+    atraso = _dias(pagos[pagamento], pagos[vencimento])
+    atrasados = atraso[atraso > 0]
+    return Calculo(_arredondar(atrasados.mean()) if len(atrasados) else 0.0, "dias")
+
+
+def _prazo_medio(d, inicio, pagamento):
+    dias = _dias(d[pagamento], d[inicio]).dropna()
+    return Calculo(_arredondar(dias.mean()), "dias") if len(dias) else None
+
+
+def _valor_por_mes(d, valor, data):
+    return Calculo(None, "R$", _por_mes(d[valor], d[data]))
+
+
+def _em_aberto_por(d, valor, pagamento, grupo):
+    abertos = _abertos(d, pagamento)
+    if abertos.empty:
+        return None
+    return Calculo(None, "R$", _ranking(abertos[valor].groupby(abertos[grupo]).sum()))
+
+
+F = Area.FINANCEIRO
+_VENCIMENTO_E_PAGAMENTO = ((P.DATA_VENCIMENTO,), (P.DATA_PAGAMENTO,))
+
+CATALOGO += [
+    DefinicaoKpi("Valor total dos títulos", F, "A soma de todas as contas da planilha.",
+                 "soma do valor", ((P.VALOR,),), _soma),
+    DefinicaoKpi("Valor pago", F, "Quanto já foi pago (ou recebido).",
+                 "soma do valor pago", ((P.VALOR_PAGO,),), _soma),
+    DefinicaoKpi("Títulos em aberto", F, "Quantas contas ainda não foram pagas.",
+                 "contagem de linhas sem data de pagamento", ((P.DATA_PAGAMENTO,),),
+                 _titulos_em_aberto),
+    DefinicaoKpi("Valor em aberto", F, "Quanto ainda falta pagar (ou receber).",
+                 "soma do valor das linhas sem data de pagamento",
+                 ((P.VALOR,), (P.DATA_PAGAMENTO,)), _valor_em_aberto),
+    DefinicaoKpi("Valor vencido", F,
+                 "Quanto já passou do vencimento sem ser pago. A referência é a data mais "
+                 "recente da planilha, sem contar os vencimentos.",
+                 "soma do valor com vencimento anterior à data de referência e sem pagamento",
+                 ((P.VALOR,), *_VENCIMENTO_E_PAGAMENTO), _valor_vencido),
+    DefinicaoKpi("Inadimplência", F,
+                 "De tudo que já venceu, quanto não foi pago. Conta só o que já venceu: "
+                 "conta a vencer ainda não é inadimplência.",
+                 "valor vencido e não pago ÷ valor de tudo que já venceu × 100",
+                 ((P.VALOR,), *_VENCIMENTO_E_PAGAMENTO), _inadimplencia),
+    DefinicaoKpi("Pagamentos em dia", F,
+                 "Das contas já pagas, quantas foram pagas até o vencimento.",
+                 "contas pagas até o vencimento ÷ contas pagas × 100",
+                 _VENCIMENTO_E_PAGAMENTO, _em_dia),
+    DefinicaoKpi("Atraso médio de pagamento", F,
+                 "Quando atrasa, quantos dias atrasa em média.",
+                 "média de (data de pagamento − vencimento) nas contas pagas com atraso",
+                 _VENCIMENTO_E_PAGAMENTO, _atraso_de_pagamento),
+    DefinicaoKpi("Prazo médio de pagamento", F,
+                 "Quantos dias, em média, vão da emissão ao pagamento. Em contas a receber, é "
+                 "quanto tempo o dinheiro demora a entrar; em contas a pagar, quanto tempo a "
+                 "empresa leva para pagar.",
+                 "média de (data de pagamento − data de emissão), em dias",
+                 ((P.DATA_EXPEDICAO, P.DATA_PEDIDO, P.DATA), (P.DATA_PAGAMENTO,)),
+                 _prazo_medio),
+    DefinicaoKpi("Valor por mês de vencimento", F,
+                 "Quanto vence em cada mês: mostra os meses de caixa mais apertado.",
+                 "soma do valor agrupada pelo mês do vencimento",
+                 ((P.VALOR,), (P.DATA_VENCIMENTO,)), _valor_por_mes),
+    DefinicaoKpi("Em aberto por {grupo}", F, "Quem deve mais (ou a quem se deve mais).",
+                 "soma do valor sem pagamento, por cliente",
+                 ((P.VALOR,), (P.DATA_PAGAMENTO,), (P.CLIENTE,)), _em_aberto_por),
+    DefinicaoKpi("Em aberto por {grupo}", F, "A quais fornecedores se deve mais.",
+                 "soma do valor sem pagamento, por fornecedor",
+                 ((P.VALOR,), (P.DATA_PAGAMENTO,), (P.FORNECEDOR,)), _em_aberto_por),
+]
+
+
+# --- estoque e compras ---
+
+DIAS_POR_MES = 30
+
+
+def _saldo(d, estoque) -> pd.Series:
+    """Estoque negativo é erro de baixa: para contas de valor e cobertura, vale zero.
+    (Ele continua contando em "Itens sem estoque".)"""
+    return d[estoque].clip(lower=0)
+
+
+def _valor_em_estoque(d, estoque, custo):
+    return Calculo(_arredondar((_saldo(d, estoque) * d[custo]).sum()), "R$")
+
+
+def _abaixo_do_minimo(d, estoque, minimo):
+    return Calculo(int((d[estoque] < d[minimo]).sum()), "itens")
+
+
+def _sem_estoque(d, estoque):
+    return Calculo(int((d[estoque] <= 0).sum()), "itens")
+
+
+def _cobertura(d, estoque, consumo):
+    total = d[consumo].sum()
+    if not total:
+        return None
+    return Calculo(_arredondar(_saldo(d, estoque).sum() / total * DIAS_POR_MES), "dias")
+
+
+def _giro(d, estoque, consumo, custo=None):
+    peso = d[custo] if custo else 1
+    parado = (_saldo(d, estoque) * peso).sum()
+    if not parado:
+        return None
+    return Calculo(_arredondar((d[consumo] * peso).sum() * 12 / parado), "vezes por ano")
+
+
+def _menor_cobertura(d, estoque, consumo, produto):
+    com_consumo = d[d[consumo] > 0]
+    if com_consumo.empty:
+        return None
+    dias = _saldo(com_consumo, estoque) / com_consumo[consumo] * DIAS_POR_MES
+    dias = dias.groupby(com_consumo[produto]).min().sort_values(kind="stable")
+    return Calculo(None, "dias", tuple((str(k), _arredondar(v))
+                                       for k, v in dias.head(TAMANHO_DO_RANKING).items()))
+
+
+def _valor_em_estoque_por(d, estoque, custo, grupo):
+    return Calculo(None, "R$", _ranking((_saldo(d, estoque) * d[custo]).groupby(d[grupo]).sum()))
+
+
+def _pedidos_em_aberto(d, prevista, entrega):
+    return Calculo(int((d[prevista].notna() & d[entrega].isna()).sum()), "pedidos")
+
+
+def _soma_por(d, valor, grupo):
+    return Calculo(None, "R$", _ranking(d[valor].groupby(d[grupo]).sum()))
+
+
+E = Area.ESTOQUE_E_COMPRAS
+_CONSUMO_MENSAL = ("O consumo é tomado como mensal (o nome mais comum nas planilhas é "
+                   "\"Consumo Mensal\").")
+
+CATALOGO += [
+    DefinicaoKpi("Valor em estoque", E, "Quanto dinheiro está parado no estoque.",
+                 "soma de (estoque × custo unitário)",
+                 ((P.ESTOQUE,), (P.CUSTO_UNITARIO,)), _valor_em_estoque),
+    DefinicaoKpi("Itens abaixo do mínimo", E,
+                 "Quantos itens já passaram do ponto de repor: é a lista de compras urgente.",
+                 "contagem de itens com estoque < estoque mínimo",
+                 ((P.ESTOQUE,), (P.ESTOQUE_MINIMO,)), _abaixo_do_minimo),
+    DefinicaoKpi("Itens sem estoque", E, "Quantos itens estão zerados (ruptura).",
+                 "contagem de itens com estoque ≤ 0", ((P.ESTOQUE,),), _sem_estoque),
+    DefinicaoKpi("Cobertura de estoque", E,
+                 "Para quantos dias o estoque atual dá, no ritmo de consumo. " + _CONSUMO_MENSAL,
+                 "soma do estoque ÷ soma do consumo × 30",
+                 ((P.ESTOQUE,), (P.CONSUMO,)), _cobertura),
+    DefinicaoKpi("Giro de estoque", E,
+                 "Quantas vezes por ano o estoque se renova. Giro baixo é dinheiro parado; "
+                 "giro alto é risco de faltar. Pesado pelo custo de cada item. " + _CONSUMO_MENSAL,
+                 "soma de (consumo × custo) × 12 ÷ soma de (estoque × custo)",
+                 ((P.ESTOQUE,), (P.CONSUMO,), (P.CUSTO_UNITARIO,)), _giro),
+    DefinicaoKpi("Giro de estoque", E,
+                 "Quantas vezes por ano o estoque se renova, contado em unidades (a planilha "
+                 "não tem custo). " + _CONSUMO_MENSAL,
+                 "soma do consumo × 12 ÷ soma do estoque",
+                 ((P.ESTOQUE,), (P.CONSUMO,)), _giro, exceto_se=(P.CUSTO_UNITARIO,)),
+    DefinicaoKpi("Itens com menor cobertura", E,
+                 "Os itens que acabam primeiro, do mais urgente para o menos.",
+                 "estoque ÷ consumo × 30, por item, do menor para o maior",
+                 ((P.ESTOQUE,), (P.CONSUMO,), (P.PRODUTO,)), _menor_cobertura),
+    DefinicaoKpi("Valor em estoque por {grupo}", E, "Os itens que mais prendem dinheiro.",
+                 "soma de (estoque × custo unitário) por produto",
+                 ((P.ESTOQUE,), (P.CUSTO_UNITARIO,), (P.PRODUTO,)), _valor_em_estoque_por),
+    DefinicaoKpi("OTD de fornecedores", E,
+                 "A porcentagem de pedidos de compra entregues até a data prometida pelo "
+                 "fornecedor.",
+                 "pedidos entregues até a data prevista ÷ pedidos entregues × 100",
+                 _PREVISTA_E_ENTREGA, _otd),
+    DefinicaoKpi("OTD por {grupo}", E,
+                 "O OTD de cada fornecedor: mostra quem cumpre o prazo e quem atrasa.",
+                 "OTD calculado separadamente para cada fornecedor",
+                 (*_PREVISTA_E_ENTREGA, (P.FORNECEDOR,)), _otd_por),
+    DefinicaoKpi("Lead time de fornecedor", E,
+                 "Quantos dias, em média, vão do pedido de compra até a mercadoria chegar. "
+                 "Define quando é preciso pedir para não faltar.",
+                 "média de (data de entrega − data do pedido), em dias",
+                 ((P.DATA_PEDIDO,), (P.DATA_ENTREGA,)), _lead_time),
+    DefinicaoKpi("Pedidos de compra em aberto", E,
+                 "Pedidos com data prevista, mas que ainda não chegaram.",
+                 "contagem de linhas com data prevista preenchida e data de entrega vazia",
+                 _PREVISTA_E_ENTREGA, _pedidos_em_aberto),
+    DefinicaoKpi("Valor comprado", E, "Quanto foi comprado no período.",
+                 "soma do valor", ((P.VALOR,),), _soma),
+    DefinicaoKpi("Compras por {grupo}", E,
+                 "Com quais fornecedores se gasta mais. Ajuda a ver dependência e onde "
+                 "negociar.", "soma do valor por fornecedor",
+                 ((P.VALOR,), (P.FORNECEDOR,)), _soma_por),
+]
+
+
+# --- RH ---
+# Quando a planilha tem data de desligamento, "ativos" são as linhas sem ela.
+# Cada KPI de pessoas tem duas versões: só ativos (com desligamento) e todos.
+
+DIAS_POR_ANO = 365.25
+
+
+def _ativos(d, desligamento=None):
+    return d[d[desligamento].isna()] if desligamento else d
+
+
+def _headcount(d, pessoa, desligamento=None):
+    return Calculo(int(_ativos(d, desligamento)[pessoa].notna().sum()), "pessoas")
+
+
+def _desligamentos(d, desligamento):
+    return Calculo(int(d[desligamento].notna().sum()), "pessoas")
+
+
+def _turnover(d, pessoa, desligamento):
+    pessoas = d[pessoa].notna().sum()
+    if not pessoas:
+        return None
+    return Calculo(_arredondar(d[desligamento].notna().sum() / pessoas * 100), "%")
+
+
+def _headcount_por(d, pessoa, *resto):
+    ativos = _ativos(d, resto[0] if len(resto) == 2 else None)
+    grupo = resto[-1]
+    return Calculo(None, "pessoas",
+                   _ranking(ativos[pessoa].notna().groupby(ativos[grupo]).sum().astype(int)))
+
+
+def _folha(d, salario, desligamento=None):
+    return Calculo(_arredondar(_ativos(d, desligamento)[salario].sum()), "R$")
+
+
+def _salario_medio(d, salario, desligamento=None):
+    salarios = _ativos(d, desligamento)[salario].dropna()
+    return Calculo(_arredondar(salarios.mean()), "R$") if len(salarios) else None
+
+
+def _salario_medio_por(d, salario, *resto):
+    ativos = _ativos(d, resto[0] if len(resto) == 2 else None)
+    return Calculo(None, "R$", _ranking(ativos[salario].groupby(ativos[resto[-1]]).mean()))
+
+
+def _tempo_de_casa(d, admissao, desligamento=None):
+    referencia = _referencia(d)
+    if referencia is None:
+        return None
+    ativos = _ativos(d, desligamento)
+    dias = (referencia - ativos[admissao].dt.normalize()).dt.days.dropna()
+    if dias.empty:
+        return None
+    return Calculo(_arredondar(dias.mean() / DIAS_POR_ANO), "anos")
+
+
+def _absenteismo(d, faltas, dias_previstos):
+    previstos = d[dias_previstos].sum()
+    return Calculo(_arredondar(d[faltas].sum() / previstos * 100), "%") if previstos else None
+
+
+def _faltas_por_pessoa(d, faltas):
+    return Calculo(_arredondar(d[faltas].mean()), "faltas")
+
+
+R = Area.RH
+_PESSOA = (P.COLABORADOR, P.CODIGO)
+_DESLIGAMENTO = (P.DATA_DESLIGAMENTO,)
+_SO_ATIVOS = "Conta só quem está ativo (sem data de desligamento)."
+
+CATALOGO += [
+    DefinicaoKpi("Headcount", R, "Quantas pessoas estão na empresa hoje. " + _SO_ATIVOS,
+                 "contagem de colaboradores sem data de desligamento",
+                 (_PESSOA, _DESLIGAMENTO), _headcount),
+    DefinicaoKpi("Headcount", R, "Quantas pessoas a planilha tem.",
+                 "contagem de colaboradores", (_PESSOA,), _headcount, exceto_se=_DESLIGAMENTO),
+    DefinicaoKpi("Desligamentos", R, "Quantas pessoas saíram.",
+                 "contagem de linhas com data de desligamento", (_DESLIGAMENTO,), _desligamentos),
+    DefinicaoKpi("Turnover", R,
+                 "A rotatividade: de todas as pessoas da planilha, quantas saíram. Turnover alto "
+                 "custa caro em contratação e treinamento.",
+                 "desligamentos ÷ total de pessoas na planilha × 100",
+                 (_PESSOA, _DESLIGAMENTO), _turnover),
+    DefinicaoKpi("Headcount por {grupo}", R, "Quantas pessoas há em cada departamento. "
+                 + _SO_ATIVOS, "contagem de ativos por departamento",
+                 (_PESSOA, _DESLIGAMENTO, (P.DEPARTAMENTO,)), _headcount_por),
+    DefinicaoKpi("Headcount por {grupo}", R, "Quantas pessoas há em cada departamento.",
+                 "contagem de colaboradores por departamento",
+                 (_PESSOA, (P.DEPARTAMENTO,)), _headcount_por, exceto_se=_DESLIGAMENTO),
+    DefinicaoKpi("Folha salarial", R, "Quanto a empresa paga de salário por mês. " + _SO_ATIVOS,
+                 "soma dos salários dos ativos", ((P.SALARIO,), _DESLIGAMENTO), _folha),
+    DefinicaoKpi("Folha salarial", R, "Quanto a empresa paga de salário por mês.",
+                 "soma dos salários", ((P.SALARIO,),), _folha, exceto_se=_DESLIGAMENTO),
+    DefinicaoKpi("Salário médio", R, "O salário médio. " + _SO_ATIVOS,
+                 "média dos salários dos ativos", ((P.SALARIO,), _DESLIGAMENTO), _salario_medio),
+    DefinicaoKpi("Salário médio", R, "O salário médio.", "média dos salários",
+                 ((P.SALARIO,),), _salario_medio, exceto_se=_DESLIGAMENTO),
+    DefinicaoKpi("Salário médio por {grupo}", R, "O salário médio de cada cargo. " + _SO_ATIVOS,
+                 "média dos salários dos ativos por cargo",
+                 ((P.SALARIO,), _DESLIGAMENTO, (P.CARGO,)), _salario_medio_por),
+    DefinicaoKpi("Salário médio por {grupo}", R, "O salário médio de cada cargo.",
+                 "média dos salários por cargo", ((P.SALARIO,), (P.CARGO,)),
+                 _salario_medio_por, exceto_se=_DESLIGAMENTO),
+    DefinicaoKpi("Tempo médio de casa", R,
+                 "Há quanto tempo, em média, as pessoas estão na empresa. A referência é a data "
+                 "mais recente da planilha. " + _SO_ATIVOS,
+                 "média de (data de referência − admissão), em anos",
+                 ((P.DATA_ADMISSAO,), _DESLIGAMENTO), _tempo_de_casa),
+    DefinicaoKpi("Tempo médio de casa", R,
+                 "Há quanto tempo, em média, as pessoas estão na empresa. A referência é a data "
+                 "mais recente da planilha.", "média de (data de referência − admissão), em anos",
+                 ((P.DATA_ADMISSAO,),), _tempo_de_casa, exceto_se=_DESLIGAMENTO),
+    DefinicaoKpi("Absenteísmo", R,
+                 "A porcentagem dos dias de trabalho perdidos com faltas.",
+                 "soma das faltas ÷ soma dos dias previstos de trabalho × 100",
+                 ((P.FALTAS,), (P.DIAS_PREVISTOS,)), _absenteismo),
+    DefinicaoKpi("Faltas por pessoa", R,
+                 "Quantas faltas cada pessoa teve, em média. Com os dias previstos de trabalho, "
+                 "dá para calcular o absenteísmo em %.",
+                 "média das faltas", ((P.FALTAS,),), _faltas_por_pessoa,
+                 exceto_se=(P.DIAS_PREVISTOS,)),
+]
+
+
 def kpis_da_area(contexto: Contexto, area: AreaIdentificada | None) -> list[Indicador]:
     """Calcula os KPIs do catálogo da área identificada cujas colunas existem."""
     if area is None:
@@ -488,14 +884,22 @@ def _chave(indicador: Indicador) -> tuple:
     return frozenset(indicador.colunas), bool(indicador.detalhe)
 
 
+# Num cadastro de pessoas, os KPIs gerais enganam: "Total de Salário" somaria quem já
+# saiu, e "Salário por mês" agruparia pelo mês da admissão. Os de RH já cobrem tudo.
+_SO_REGISTROS = {Area.RH}
+
+
 def gerar_relatorio(resultado: ResultadoTratamento) -> Relatorio:
     contexto = Contexto(resultado)
     area = identificar_area(contexto.papeis)
     da_area = kpis_da_area(contexto, area)
+    gerais = kpis_gerais(contexto)
+    if area is not None and area.area in _SO_REGISTROS:
+        gerais = gerais[:1]
     return Relatorio(
         area=area,
         papeis=contexto.papeis,
-        indicadores=_sem_repeticao(kpis_gerais(contexto), da_area),
+        indicadores=_sem_repeticao(gerais, da_area),
         sugestoes=sugestoes_da_area(contexto, area, da_area),
     )
 
@@ -518,6 +922,8 @@ def sugestoes_da_area(contexto: Contexto, area: AreaIdentificada | None,
         faltam = tuple(" ou ".join(papel.value for papel in grupo)
                        for grupo in definicao.precisa
                        if not any(contexto.coluna(papel) for papel in grupo))
+        if len(definicao.precisa) > 1 and len(faltam) == len(definicao.precisa):
+            continue  # não tem nenhuma das colunas: é de outro tipo de planilha da área
         sugestoes[nome] = Sugestao(nome, definicao.o_que_mede, faltam)
     return list(sugestoes.values())
 

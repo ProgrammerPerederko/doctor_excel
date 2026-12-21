@@ -70,3 +70,22 @@ def test_compras(bronze):
 def test_planilha_de_compras_nao_mostra_kpis_de_logistica(bronze):
     _, kpis = kpis_de(bronze, COMPRAS)
     assert "OTD (entregas no prazo)" not in kpis
+
+
+def test_estoque_negativo_vale_zero_nas_contas_de_valor_e_cobertura(bronze):
+    """-4 em estoque é baixa errada: não dá "cobertura negativa" nem desconta valor."""
+    _, kpis = kpis_de(bronze, (["Produto", "Estoque Atual", "Consumo Mensal", "Custo Unitário"],
+                               [["Cabo", -4, 30, 10.0], ["Fita", 30, 30, 1.0]]))
+    assert kpis["Itens sem estoque"].valor == 1
+    assert kpis["Valor em estoque"].valor == 30.0
+    assert kpis["Itens com menor cobertura"].detalhe[0] == ("Cabo", 0.0)
+    assert kpis["Cobertura de estoque"].valor == 15.0     # 30 ÷ 60 × 30
+
+
+def test_planilha_de_estoque_nao_sugere_kpis_de_compras_sem_nenhuma_coluna(bronze):
+    """Sem nenhuma das colunas de um KPI que precisa de várias (datas prevista e de
+    entrega), ele é de outro tipo de planilha: não vira sugestão."""
+    relatorio, _ = kpis_de(bronze, ESTOQUE)
+    nomes = {s.nome for s in relatorio.sugestoes}
+    assert "OTD de fornecedores" not in nomes
+    assert "Pedidos de compra em aberto" not in nomes
