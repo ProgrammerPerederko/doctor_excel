@@ -225,3 +225,14 @@ def test_dashboard_nao_usa_innerhtml_nem_biblioteca_externa(cliente):
 def test_cada_grafico_tem_tabela(cliente):
     js = cliente.get("/app.js").text
     assert "Ver tabela" in js
+
+
+def test_tela_de_esqueci_minha_senha(cliente):
+    html = _html(cliente)
+    assert 'data-acao="esqueci-senha"' in html
+    assert 'id="form-esqueci"' in html
+    assert 'id="tela-redefinir"' in html
+    assert re.search(r'<input[^>]*id="redefinir-senha"[^>]*autocomplete="new-password"', html)
+    js = cliente.get("/app.js").text
+    assert '"/senha/esqueci"' in js and '"/senha/redefinir"' in js
+    assert "#redefinir=" in js or "redefinir=" in js
