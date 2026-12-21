@@ -130,8 +130,11 @@ def test_processamento_lento_nao_trava_as_outras_requisicoes(banco, monkeypatch,
 
     original = getattr(api, funcao)
 
+    # Margem larga para não falhar numa máquina de CI lenta: se o site travasse, /saude
+    # esperaria uns 1,8 s (2,0 − 0,2); sem travar, responde em milésimos. O limite de
+    # 1,0 s fica longe dos dois casos.
     def lento(*args, **kwargs):
-        time.sleep(1.0)  # simula uma planilha grande
+        time.sleep(2.0)  # simula uma planilha grande
         return original(*args, **kwargs)
 
     monkeypatch.setattr(api, funcao, lento)
@@ -150,7 +153,7 @@ def test_processamento_lento_nao_trava_as_outras_requisicoes(banco, monkeypatch,
             upload.join()
     finally:
         app.dependency_overrides.clear()
-    assert espera < 0.5, f"/saude esperou {espera:.2f}s pelo upload"
+    assert espera < 1.0, f"/saude esperou {espera:.2f}s pelo upload"
 
 
 def test_resposta_nao_revela_se_o_arquivo_ja_tinha_sido_enviado(cliente):
