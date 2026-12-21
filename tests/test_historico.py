@@ -1,5 +1,6 @@
 """Histórico de cada conta (issue #91): só um resumo, e cada um só vê o seu."""
 import sqlite3
+from datetime import timedelta
 
 import pytest
 
@@ -84,3 +85,59 @@ def test_nao_guarda_o_conteudo_da_planilha(conexao):
     colunas = {linha[1] for linha in conexao.execute("PRAGMA table_info(historico)")}
     assert colunas == {"id", "usuario_id", "criado_em", "tipo", "arquivo", "linhas", "problemas",
                        "area", "indicadores", "linhas_depois", "total_alteracoes"}
+
+
+# ---------- tratamento substitui o diagnóstico da mesma planilha (#105) ----------
+
+def _diagnostico(arquivo="vendas.xlsx", linhas=120) -> Resumo:
+    return _resumo(arquivo, tipo="diagnostico", linhas=linhas, area=None, indicadores=[],
+                   linhas_depois=None, total_alteracoes=None)
+
+
+def test_tratamento_substitui_o_diagnostico_da_mesma_planilha(conexao):
+    ana = criar_conta(conexao, "ana@exemplo.com", SENHA)
+    id_diagnostico = registrar(conexao, ana.id, _diagnostico())
+    id_tratamento = registrar(conexao, ana.id, _resumo())
+    (item,) = listar(conexao, ana.id)
+    assert item.tipo == "tratamento"
+    assert id_tratamento == id_diagnostico  # o mesmo item, agora completo
+
+
+def test_diagnostico_de_outra_planilha_continua(conexao):
+    ana = criar_conta(conexao, "ana@exemplo.com", SENHA)
+    registrar(conexao, ana.id, _diagnostico("janeiro.xlsx"))
+    registrar(conexao, ana.id, _resumo("fevereiro.xlsx"))
+    assert [i.tipo for i in listar(conexao, ana.id)] == ["tratamento", "diagnostico"]
+
+
+def test_mesmo_nome_com_outro_conteudo_continua(conexao):
+    """Mesmo nome, mas outro número de linhas: é outra versão da planilha."""
+    ana = criar_conta(conexao, "ana@exemplo.com", SENHA)
+    registrar(conexao, ana.id, _diagnostico(linhas=90))
+    registrar(conexao, ana.id, _resumo())
+    assert len(listar(conexao, ana.id)) == 2
+
+
+def test_diagnostico_antigo_nao_e_substituido(conexao, monkeypatch):
+    ana = criar_conta(conexao, "ana@exemplo.com", SENHA)
+    registrar(conexao, ana.id, _diagnostico())
+    daqui_a_duas_horas = historico._agora() + timedelta(hours=2)
+    monkeypatch.setattr(historico, "_agora", lambda: daqui_a_duas_horas)
+    registrar(conexao, ana.id, _resumo())
+    assert len(listar(conexao, ana.id)) == 2
+
+
+def test_so_substitui_o_diagnostico_da_propria_conta(conexao):
+    ana = criar_conta(conexao, "ana@exemplo.com", SENHA)
+    bia = criar_conta(conexao, "bia@exemplo.com", SENHA)
+    registrar(conexao, ana.id, _diagnostico())
+    registrar(conexao, bia.id, _resumo())
+    assert [i.tipo for i in listar(conexao, ana.id)] == ["diagnostico"]
+    assert [i.tipo for i in listar(conexao, bia.id)] == ["tratamento"]
+
+
+def test_dois_diagnosticos_seguidos_continuam_dois(conexao):
+    ana = criar_conta(conexao, "ana@exemplo.com", SENHA)
+    registrar(conexao, ana.id, _diagnostico())
+    registrar(conexao, ana.id, _diagnostico())
+    assert len(listar(conexao, ana.id)) == 2
