@@ -30,6 +30,7 @@ Planilhas com problemas deixam qualquer análise de dados lenta: cabeçalho fora
 | Valor que não é data numa coluna de datas (`ontem`) | validade | média |
 | Data em formato diferente do resto da coluna | consistência | média |
 | Espaço sobrando no começo ou no fim (`Ana·`) | consistência | média |
+| Mesmo valor escrito de jeitos diferentes (`Sudeste`, `sudeste`, `SUDESTE`) | consistência | média |
 | Coluna sem nome | validade | média |
 | Coluna com o mesmo conteúdo de outra | unicidade | média |
 | Outlier pela regra do IQR | acurácia | baixa |
@@ -40,6 +41,7 @@ Planilhas com problemas deixam qualquer análise de dados lenta: cabeçalho fora
 Cada correção pode ser ligada ou desligada:
 - remove linhas vazias, linhas de total e linhas duplicadas;
 - tira espaços sobrando e deixa os nomes de coluna únicos;
+- junta escritas diferentes do mesmo valor na forma mais usada (`sudeste` e `SUDESTE` viram `Sudeste`);
 - transforma vazios disfarçados e erros do Excel em vazio;
 - converte números e datas no padrão brasileiro para o tipo certo;
 - limpa outliers, **só se a pessoa pedir** (pode ser uma venda real).

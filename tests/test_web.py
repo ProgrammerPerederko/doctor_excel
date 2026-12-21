@@ -241,3 +241,9 @@ def test_tela_de_esqueci_minha_senha(cliente):
 def test_link_de_redefinicao_funciona_com_o_site_ja_aberto(cliente):
     """Colar o link numa aba já aberta só muda o '#': sem recarregar a página."""
     assert 'addEventListener("hashchange"' in cliente.get("/app.js").text
+
+
+def test_opcao_de_padronizar_variacoes(cliente):
+    html = _html(cliente)
+    assert re.search(r'<input type="checkbox" name="padronizar_variacoes" checked>', html)
+    assert "variacao_de_escrita" in cliente.get("/app.js").text

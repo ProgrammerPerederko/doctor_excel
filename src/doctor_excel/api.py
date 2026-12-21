@@ -291,11 +291,16 @@ def opcoes_do_formulario(
     converter_tipos: Annotated[bool, Form()] = True,
     remover_linhas_duplicadas: Annotated[bool, Form()] = True,
     limpar_outliers: Annotated[bool, Form()] = False,
+    padronizar_variacoes: Annotated[bool, Form()] = True,
 ) -> Opcoes:
     """As opções de tratamento chegam como campos do formulário, com os mesmos padrões."""
-    return Opcoes(remover_linhas_vazias, remover_linhas_de_total, tirar_espacos,
-                  limpar_vazios_disfarcados, limpar_erros_do_excel, converter_tipos,
-                  remover_linhas_duplicadas, limpar_outliers)
+    return Opcoes(
+        remover_linhas_vazias=remover_linhas_vazias,
+        remover_linhas_de_total=remover_linhas_de_total, tirar_espacos=tirar_espacos,
+        limpar_vazios_disfarcados=limpar_vazios_disfarcados,
+        limpar_erros_do_excel=limpar_erros_do_excel, converter_tipos=converter_tipos,
+        remover_linhas_duplicadas=remover_linhas_duplicadas, limpar_outliers=limpar_outliers,
+        padronizar_variacoes=padronizar_variacoes)
 
 
 def banco_em_dia(
