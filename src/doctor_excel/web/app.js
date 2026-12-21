@@ -72,6 +72,7 @@ function telaAtual() {
 
 function exibir(idTela) {
   for (const tela of document.querySelectorAll(".tela")) tela.hidden = tela.id !== idTela;
+  marcarNavegacao(idTela);
   $("[data-acao='voltar']").hidden = historicoDeTelas.length === 0 || TELAS_DE_PASSAGEM.has(idTela);
   window.scrollTo({ top: 0 });
 }
@@ -523,11 +524,58 @@ async function pedirJson(metodo, rota, corpo) {
   return dados;
 }
 
-function definirConta(email) {
+let contaAtual = null; // { email, confirmado } ou null
+
+function definirConta(conta) {
+  contaAtual = conta;
+  const email = conta ? conta.email : null;
   $("#conta-logada").hidden = !email;
   $("#conta-entrar").hidden = Boolean(email) || telaAtual() === "tela-entrada";
   $("#conta-email").textContent = email || "";
   $(".conta-avatar").dataset.inicial = email ? email[0] : "";
+  if (conta && !conta.confirmado) {
+    avisar(`Confirme seu e-mail: mandamos um link para ${email}. Até confirmar, o histórico não é guardado.`,
+      { reenviar: true });
+  } else if ($("#aviso-conta").dataset.tipo === "confirmar") {
+    fecharAviso();
+  }
+}
+
+// ---------- avisos no topo ----------
+// textContent, nunca innerHTML: o e-mail digitado aparece aqui.
+function avisar(texto, { reenviar = false, sucesso = false } = {}) {
+  const aviso = $("#aviso-conta");
+  $("#aviso-conta-texto").textContent = texto;
+  $("[data-acao='reenviar']").hidden = !reenviar;
+  aviso.dataset.tipo = reenviar ? "confirmar" : "";
+  aviso.classList.toggle("sucesso", sucesso);
+  aviso.hidden = false;
+}
+
+function fecharAviso() {
+  $("#aviso-conta").hidden = true;
+  $("#aviso-conta").dataset.tipo = "";
+}
+
+async function reenviarConfirmacao(botao) {
+  botao.disabled = true;
+  try {
+    await pedirJson("POST", "/contas/confirmacao");
+    avisar(`Mandamos um link novo para ${contaAtual.email}. Confira também a caixa de spam.`,
+      { reenviar: true });
+  } catch (erro) {
+    avisar(mensagemDeErro(erro), { reenviar: true });
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+// Volta do link do e-mail: /?confirmacao=ok ou /?confirmacao=invalida
+function lerVoltaDoLink() {
+  const resultado = new URLSearchParams(window.location.search).get("confirmacao");
+  if (!resultado) return null;
+  history.replaceState(null, "", "/"); // tira o parâmetro do endereço
+  return resultado;
 }
 
 function lembrarSemConta(sim) {
@@ -543,13 +591,20 @@ function escolheuSemConta() {
 }
 
 async function verificarSessao() {
+  const voltaDoLink = lerVoltaDoLink();
   try {
-    const { email } = await pedirJson("GET", "/sessao");
-    definirConta(email);
+    const conta = await pedirJson("GET", "/sessao");
     exibir("tela-envio");
+    definirConta(conta);
   } catch {
     exibir(escolheuSemConta() ? "tela-envio" : "tela-entrada");
     definirConta(null);
+  }
+  if (window.location.hash === "#historico") abrirHistorico();
+  if (voltaDoLink === "ok") {
+    avisar("E-mail confirmado! A partir de agora, suas planilhas entram no histórico.", { sucesso: true });
+  } else if (voltaDoLink === "invalida") {
+    avisar("Esse link é inválido ou já venceu. Entre na sua conta e peça outro.");
   }
 }
 
@@ -562,6 +617,7 @@ function trocarModo(modo) {
   // "new-password" faz o gerenciador de senhas sugerir uma senha forte ao criar a conta.
   $("#entrada-senha").autocomplete = criando ? "new-password" : "current-password";
   $("#entrada-dica").hidden = !criando;
+  $("#entrada-aceite-caixa").hidden = !criando;
   $("#entrada-enviar").textContent = criando ? "Criar conta" : "Entrar";
   mostrarErroDeEntrada(null);
 }
@@ -576,6 +632,9 @@ function conferirFormulario(email, senha) {
   if (!email || !$("#entrada-email").checkValidity()) return "Digite um e-mail válido.";
   if (!senha) return "Digite a senha.";
   if (modoEntrada === "criar" && senha.length < 8) return "A senha precisa ter pelo menos 8 caracteres.";
+  if (modoEntrada === "criar" && !$("#entrada-aceite").checked) {
+    return "Para criar a conta, aceite os Termos de uso e a Política de privacidade.";
+  }
   return null;
 }
 
@@ -591,13 +650,16 @@ async function entrar() {
   botao.textContent = modoEntrada === "criar" ? "Criando conta…" : "Entrando…";
   try {
     const rota = modoEntrada === "criar" ? "/contas" : "/sessao";
-    const dados = await pedirJson("POST", rota, { email, senha });
+    const corpo = modoEntrada === "criar"
+      ? { email, senha, aceite_termos: $("#entrada-aceite").checked }
+      : { email, senha };
+    const dados = await pedirJson("POST", rota, corpo);
     $("#form-entrada").reset();
     mostrarErroDeEntrada(null);
     lembrarSemConta(false);
     historicoDeTelas.length = 0; // depois de entrar, voltar para o login não faz sentido
     exibir("tela-envio");
-    definirConta(dados.email);
+    definirConta(dados);
   } catch (erro) {
     mostrarErroDeEntrada(mensagemDeErro(erro));
     $("#entrada-senha").select();
@@ -621,6 +683,7 @@ function irParaEntrada() {
 
 async function sair() {
   try { await pedirJson("DELETE", "/sessao"); } catch { /* o cookie expira sozinho */ }
+  fecharAviso();
   lembrarSemConta(false);
   historicoDeTelas.length = 0;
   trocarModo("entrar");
@@ -634,6 +697,184 @@ function alternarSenhaVisivel(botao) {
   campo.type = mostrando ? "password" : "text";
   botao.textContent = mostrando ? "Mostrar" : "Ocultar";
   botao.setAttribute("aria-pressed", String(!mostrando));
+}
+
+// ---------- minha conta (LGPD) ----------
+function abrirConta() {
+  if (!contaAtual) return irParaEntrada();
+  $("#conta-tela-email").textContent = contaAtual.email;
+  $("#conta-tela-status").textContent = contaAtual.confirmado ? "e-mail confirmado" : "e-mail ainda não confirmado";
+  $("#form-excluir").reset();
+  $("#excluir-erro").hidden = true;
+  mostrar("tela-conta");
+}
+
+async function baixarMeusDados(botao) {
+  botao.disabled = true;
+  try {
+    const resposta = await fetch("/contas/eu/dados");
+    if (!resposta.ok) throw new ErroDoServidor("Não foi possível gerar o arquivo. Entre de novo e tente outra vez.");
+    const url = URL.createObjectURL(await resposta.blob());
+    const link = Object.assign(document.createElement("a"), { href: url, download: "meus-dados-doctor-excel.json" });
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (erro) {
+    avisar(mensagemDeErro(erro));
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+async function excluirMinhaConta() {
+  const senha = $("#excluir-senha").value;
+  const erro = $("#excluir-erro");
+  if (!senha) {
+    erro.textContent = "Digite a sua senha para confirmar.";
+    erro.hidden = false;
+    return;
+  }
+  try {
+    await pedirJson("DELETE", "/contas/eu", { senha });
+    lembrarSemConta(false);
+    historicoDeTelas.length = 0;
+    trocarModo("entrar");
+    exibir("tela-entrada");
+    definirConta(null);
+    avisar("Sua conta foi excluída, junto com o histórico. Obrigado por ter usado o Doctor Excel.", { sucesso: true });
+  } catch (falha) {
+    erro.textContent = mensagemDeErro(falha);
+    erro.hidden = false;
+  }
+}
+
+// ---------- histórico ----------
+const DATA_E_HORA = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+
+function marcarNavegacao(idTela) {
+  const ativo = idTela === "tela-historico" ? "ir-historico" : "ir-diagnosticar";
+  for (const link of document.querySelectorAll(".topo nav a")) {
+    if (link.dataset.acao === ativo) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+function estadoDoHistorico(mensagem, acao) {
+  $("#historico-lista").replaceChildren();
+  $("[data-acao='apagar-historico']").hidden = true;
+  $("#historico-estado").hidden = false;
+  $("#historico-mensagem").textContent = mensagem;
+  const botao = $("#historico-acao");
+  botao.hidden = !acao;
+  if (acao) {
+    botao.textContent = acao.texto;
+    botao.dataset.acao = acao.acao;
+  }
+}
+
+async function abrirHistorico() {
+  mostrar("tela-historico");
+  if (!contaAtual) {
+    return estadoDoHistorico("Entre na sua conta para guardar e ver o histórico das suas planilhas.",
+      { texto: "Entrar", acao: "ir-entrar" });
+  }
+  if (!contaAtual.confirmado) {
+    return estadoDoHistorico(`Confirme seu e-mail para começar o histórico. O link foi para ${contaAtual.email}.`,
+      { texto: "Reenviar link", acao: "reenviar" });
+  }
+  try {
+    desenharHistorico(await pedirJson("GET", "/historico"));
+  } catch (erro) {
+    estadoDoHistorico(mensagemDeErro(erro));
+  }
+}
+
+function desenharHistorico(itens) {
+  if (itens.length === 0) {
+    return estadoDoHistorico("Nenhuma planilha ainda. As próximas que você enviar aparecem aqui.",
+      { texto: "Enviar uma planilha", acao: "recomecar" });
+  }
+  $("#historico-estado").hidden = true;
+  $("[data-acao='apagar-historico']").hidden = false;
+  $("#historico-lista").replaceChildren(...itens.map(criarItemDoHistorico));
+}
+
+function criarItemDoHistorico(item) {
+  // Tudo com textContent (dentro de elemento()): o nome do arquivo vem de quem enviou.
+  const li = elemento("li", "cartao item-historico");
+  const topo = elemento("div", "item-topo");
+  const titulo = elemento("div", "item-titulo");
+  titulo.append(elemento("span", "mono item-arquivo", item.arquivo || "(sem nome)"),
+    elemento("span", `tipo tipo-${item.tipo}`, item.tipo === "tratamento" ? "Tratamento" : "Diagnóstico"));
+  const apagar = elemento("button", "link-botao apagar-item", "Apagar");
+  apagar.type = "button";
+  apagar.dataset.acao = "apagar-item";
+  apagar.dataset.id = String(item.id);
+  apagar.setAttribute("aria-label", `Apagar ${item.arquivo} do histórico`);
+  topo.append(titulo, apagar);
+
+  const fatos = elemento("p", "suave");
+  const linhas = item.linhas_depois == null
+    ? `${NUMERO.format(item.linhas)} linhas`
+    : `${NUMERO.format(item.linhas)} → ${NUMERO.format(item.linhas_depois)} linhas`;
+  const partes = [DATA_E_HORA.format(new Date(item.criado_em)), linhas];
+  if (item.area) partes.push(`planilha de ${item.area}`);
+  if (item.total_alteracoes != null) partes.push(`${NUMERO.format(item.total_alteracoes)} alterações`);
+  fatos.textContent = partes.join(" · ");
+
+  const problemas = elemento("div", "item-problemas");
+  const total = Object.values(item.problemas).reduce((a, b) => a + b, 0);
+  if (total === 0) problemas.append(elemento("span", "chip", "nenhum problema"));
+  for (const g of GRAVIDADES) {
+    const n = item.problemas[g.chave] || 0;
+    if (n) problemas.append(elemento("span", `contagem contagem-${g.chave}`, `${n} ${g.rotulo.toLowerCase()}`));
+  }
+
+  li.append(topo, fatos, problemas);
+  // Indicadores que só têm detalhamento (por mês, por cliente) não têm um valor único.
+  const comValor = item.indicadores.filter((i) => i.valor !== null && i.valor !== undefined);
+  if (comValor.length) {
+    const kpis = elemento("dl", "item-kpis");
+    for (const i of comValor.slice(0, 4)) {
+      const par = elemento("div");
+      par.append(elemento("dt", null, i.nome), elemento("dd", null, formatar(i.valor, i.unidade)));
+      kpis.append(par);
+    }
+    li.append(kpis);
+  }
+  return li;
+}
+
+async function apagarDoHistorico(botao) {
+  // Dois cliques: o primeiro troca o texto para "Confirmar", o segundo apaga.
+  if (botao.dataset.confirmando !== "1") {
+    botao.dataset.confirmando = "1";
+    botao.textContent = "Confirmar";
+    setTimeout(() => { botao.dataset.confirmando = ""; botao.textContent = "Apagar"; }, 4000);
+    return;
+  }
+  try {
+    await pedirJson("DELETE", `/historico/${encodeURIComponent(botao.dataset.id)}`);
+    desenharHistorico(await pedirJson("GET", "/historico"));
+  } catch (erro) {
+    avisar(mensagemDeErro(erro));
+  }
+}
+
+async function apagarHistorico(botao) {
+  if (botao.dataset.confirmando !== "1") {
+    botao.dataset.confirmando = "1";
+    botao.textContent = "Clique de novo para apagar tudo";
+    setTimeout(() => { botao.dataset.confirmando = ""; botao.textContent = "Apagar todo o histórico"; }, 4000);
+    return;
+  }
+  botao.dataset.confirmando = "";
+  botao.textContent = "Apagar todo o histórico";
+  try {
+    await pedirJson("DELETE", "/historico");
+    desenharHistorico([]);
+  } catch (erro) {
+    avisar(mensagemDeErro(erro));
+  }
 }
 
 // ---------- privacidade ----------
@@ -673,10 +914,25 @@ function iniciar() {
     if (e.target.closest("[data-acao='sem-conta']")) continuarSemConta();
     if (e.target.closest("[data-acao='ir-entrar']")) irParaEntrada();
     if (e.target.closest("[data-acao='sair']")) sair();
+    const botaoReenviar = e.target.closest("[data-acao='reenviar']");
+    if (botaoReenviar) reenviarConfirmacao(botaoReenviar);
+    if (e.target.closest("[data-acao='fechar-aviso']")) fecharAviso();
+    const linkHistorico = e.target.closest("[data-acao='ir-historico']");
+    if (linkHistorico) { e.preventDefault(); abrirHistorico(); }
+    const linkDiagnosticar = e.target.closest("[data-acao='ir-diagnosticar']");
+    if (linkDiagnosticar) { e.preventDefault(); historicoDeTelas.length = 0; mostrar("tela-envio"); }
+    const botaoApagarItem = e.target.closest("[data-acao='apagar-item']");
+    if (botaoApagarItem) apagarDoHistorico(botaoApagarItem);
+    const botaoApagarTudo = e.target.closest("[data-acao='apagar-historico']");
+    if (botaoApagarTudo) apagarHistorico(botaoApagarTudo);
+    if (e.target.closest("[data-acao='ir-conta']")) abrirConta();
+    const botaoDados = e.target.closest("[data-acao='baixar-dados']");
+    if (botaoDados) baixarMeusDados(botaoDados);
     const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
     if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
   $("#form-entrada").addEventListener("submit", (e) => { e.preventDefault(); entrar(); });
+  $("#form-excluir").addEventListener("submit", (e) => { e.preventDefault(); excluirMinhaConta(); });
   $("#form-tratamento").addEventListener("submit", (e) => { e.preventDefault(); tratar(); });
 }
 

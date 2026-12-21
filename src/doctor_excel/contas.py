@@ -31,7 +31,14 @@ SENHA_MINIMA = 8
 SENHA_MAXIMA = 128  # sem limite, uma "senha" de 1 MB faria o servidor calcular um hash enorme
 EMAIL_MAXIMO = 254  # o maior endereço de e-mail que a especificação permite
 DURACAO_DA_SESSAO = timedelta(days=7)
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+DURACAO_DO_LINK = timedelta(hours=24)
+# Quem não confirma o e-mail nesse prazo tem a conta apagada: não guardamos o e-mail de
+# quem nunca usou o site (e nem o de quem foi cadastrado por outra pessoa).
+PRAZO_PARA_CONFIRMAR = timedelta(days=7)
+# Cada parte do domínio é um bloco sem ponto, separado por pontos. Sem ambiguidade, o
+# tempo é linear: a versão antiga ([^@\s]+\.[^@\s]+) podia levar tempo polinomial com
+# entradas maliciosas (ReDoS, apontado pelo CodeQL).
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$")
 # As senhas mais usadas no Brasil e no mundo. Uma lista curta já barra os chutes mais óbvios.
 _SENHAS_COMUNS = frozenset({
     "12345678", "123456789", "1234567890", "87654321", "11111111", "00000000",
@@ -60,6 +67,7 @@ class ContaJaExiste(ErroDeConta):
 class Usuario:
     id: int
     email: str
+    confirmado: bool = False
 
 
 def _agora() -> datetime:
@@ -85,30 +93,39 @@ def _validar(email: str, senha: str) -> None:
         raise SenhaFraca("Essa senha é muito comum. Escolha outra.")
 
 
-def criar_conta(conexao: sqlite3.Connection, email: str, senha: str) -> Usuario:
+def criar_conta(conexao: sqlite3.Connection, email: str, senha: str,
+                termos_versao: str | None = None) -> Usuario:
+    """Cria a conta. termos_versao: a versão dos Termos e da Política que a pessoa aceitou."""
     email = normalizar_email(email)
     _validar(email, senha)
+    agora = _agora().isoformat()
     try:
         with conexao:
             cursor = conexao.execute(
-                "INSERT INTO usuarios (email, senha_hash, criado_em) VALUES (?, ?, ?)",
-                (email, _HASHER.hash(senha), _agora().isoformat()))
+                "INSERT INTO usuarios (email, senha_hash, criado_em, termos_versao, "
+                "termos_aceitos_em) VALUES (?, ?, ?, ?, ?)",
+                (email, _HASHER.hash(senha), agora, termos_versao,
+                 agora if termos_versao else None))
     except sqlite3.IntegrityError as erro:  # o UNIQUE do e-mail
         raise ContaJaExiste("Já existe uma conta com esse e-mail.") from erro
     return Usuario(cursor.lastrowid, email)
+
+
+_COLUNAS_DO_USUARIO = "u.id, u.email, u.email_confirmado_em IS NOT NULL"
 
 
 def autenticar(conexao: sqlite3.Connection, email: str, senha: str) -> Usuario | None:
     """O usuário, se o e-mail e a senha conferem; senão, None (sem dizer qual errou)."""
     email = normalizar_email(email)
     linha = conexao.execute(
-        "SELECT id, email, senha_hash FROM usuarios WHERE email = ?", (email,)).fetchone()
+        f"SELECT {_COLUNAS_DO_USUARIO}, u.senha_hash FROM usuarios u WHERE u.email = ?",
+        (email,)).fetchone()
     if linha is None or len(senha) > SENHA_MAXIMA:
         # Calcula um hash mesmo assim: a resposta leva o mesmo tempo que uma senha errada,
         # e não dá para descobrir pelo tempo quais e-mails têm conta.
         _conferir(_HASH_FALSO, senha[:SENHA_MAXIMA])
         return None
-    usuario_id, email_guardado, senha_hash = linha
+    usuario_id, email_guardado, confirmado, senha_hash = linha
     if not _conferir(senha_hash, senha):
         return None
     if _HASHER.check_needs_rehash(senha_hash):
@@ -116,7 +133,7 @@ def autenticar(conexao: sqlite3.Connection, email: str, senha: str) -> Usuario |
         with conexao:
             conexao.execute("UPDATE usuarios SET senha_hash = ? WHERE id = ?",
                             (_HASHER.hash(senha), usuario_id))
-    return Usuario(usuario_id, email_guardado)
+    return Usuario(usuario_id, email_guardado, bool(confirmado))
 
 
 def _conferir(senha_hash: str, senha: str) -> bool:
@@ -143,10 +160,14 @@ def usuario_da_sessao(conexao: sqlite3.Connection, token: str | None) -> Usuario
     if not token:
         return None
     linha = conexao.execute(
-        "SELECT u.id, u.email FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id "
+        f"SELECT {_COLUNAS_DO_USUARIO} FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id "
         "WHERE s.token_hash = ? AND s.expira_em > ?",
         (_hash_do_token(token), _agora().isoformat())).fetchone()
-    return Usuario(*linha) if linha else None
+    return _usuario(linha)
+
+
+def _usuario(linha: tuple | None) -> Usuario | None:
+    return Usuario(linha[0], linha[1], bool(linha[2])) if linha else None
 
 
 def encerrar_sessao(conexao: sqlite3.Connection, token: str | None) -> None:
@@ -160,3 +181,70 @@ def apagar_sessoes_expiradas(conexao: sqlite3.Connection) -> int:
         cursor = conexao.execute("DELETE FROM sessoes WHERE expira_em <= ?",
                                  (_agora().isoformat(),))
     return cursor.rowcount
+
+
+# ---------- confirmação do e-mail ----------
+
+def criar_link_de_confirmacao(conexao: sqlite3.Connection, usuario: Usuario) -> str:
+    """Cria o token do link (só o hash vai para o banco). Pedir outro invalida o anterior."""
+    token = secrets.token_urlsafe(32)
+    with conexao:
+        conexao.execute("DELETE FROM confirmacoes_email WHERE usuario_id = ?", (usuario.id,))
+        conexao.execute(
+            "INSERT INTO confirmacoes_email (token_hash, usuario_id, expira_em) VALUES (?, ?, ?)",
+            (_hash_do_token(token), usuario.id, (_agora() + DURACAO_DO_LINK).isoformat()))
+    return token
+
+
+def confirmar_email(conexao: sqlite3.Connection, token: str) -> Usuario | None:
+    """Confirma o e-mail do dono do link. O link vale uma vez só e vence em 24 horas."""
+    if not token or len(token) > 100:
+        return None
+    agora = _agora().isoformat()
+    with conexao:
+        linha = conexao.execute(
+            "SELECT usuario_id FROM confirmacoes_email WHERE token_hash = ? AND expira_em > ?",
+            (_hash_do_token(token), agora)).fetchone()
+        if linha is None:
+            return None
+        (usuario_id,) = linha
+        conexao.execute("DELETE FROM confirmacoes_email WHERE usuario_id = ?", (usuario_id,))
+        conexao.execute(
+            "UPDATE usuarios SET email_confirmado_em = COALESCE(email_confirmado_em, ?) "
+            "WHERE id = ?", (agora, usuario_id))
+    return _usuario(conexao.execute(
+        f"SELECT {_COLUNAS_DO_USUARIO} FROM usuarios u WHERE u.id = ?", (usuario_id,)).fetchone())
+
+
+def apagar_contas_nao_confirmadas(conexao: sqlite3.Connection) -> int:
+    """Apaga as contas que não confirmaram o e-mail no prazo. Devolve quantas."""
+    limite = (_agora() - PRAZO_PARA_CONFIRMAR).isoformat()
+    with conexao:
+        cursor = conexao.execute(
+            "DELETE FROM usuarios WHERE email_confirmado_em IS NULL AND criado_em < ?", (limite,))
+    return cursor.rowcount
+
+
+# ---------- direitos do titular (LGPD, art. 18) ----------
+
+def excluir_conta(conexao: sqlite3.Connection, usuario_id: int) -> None:
+    """Apaga a conta. O ON DELETE CASCADE leva junto sessões, links e histórico."""
+    with conexao:
+        conexao.execute("PRAGMA foreign_keys = ON")
+        conexao.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
+
+
+def dados_da_conta(conexao: sqlite3.Connection, usuario_id: int) -> dict:
+    """Tudo o que guardamos sobre a conta, para a pessoa baixar. Fica de fora só o que
+    não é informação sobre ela e seria perigoso entregar: o hash da senha e os tokens."""
+    email, criado_em, confirmado_em, versao, aceito_em = conexao.execute(
+        "SELECT email, criado_em, email_confirmado_em, termos_versao, termos_aceitos_em "
+        "FROM usuarios WHERE id = ?", (usuario_id,)).fetchone()
+    sessoes = conexao.execute(
+        "SELECT criada_em, expira_em FROM sessoes WHERE usuario_id = ? ORDER BY criada_em",
+        (usuario_id,)).fetchall()
+    return {
+        "conta": {"email": email, "criado_em": criado_em, "email_confirmado_em": confirmado_em,
+                  "termos_versao": versao, "termos_aceitos_em": aceito_em},
+        "sessoes": [{"criada_em": c, "expira_em": e} for c, e in sessoes],
+    }

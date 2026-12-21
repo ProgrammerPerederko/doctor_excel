@@ -151,5 +151,53 @@ def test_elementos_com_display_proprio_respeitam_o_hidden(cliente):
     """Um "display: flex" no CSS passa por cima do atributo hidden. Todo elemento que o JS
     esconde e que tem display próprio precisa de uma regra [hidden] { display: none }."""
     css = cliente.get("/estilo.css").text
-    for seletor in (".tela", ".voltar", ".conta-logada"):
+    for seletor in (".tela", ".voltar", ".conta-logada", ".aviso-conta"):
         assert f"{seletor}[hidden] {{ display: none; }}" in css
+
+
+def test_aviso_de_confirmacao_com_reenviar(cliente):
+    html = _html(cliente)
+    assert 'id="aviso-conta"' in html
+    assert 'data-acao="reenviar"' in html
+    js = cliente.get("/app.js").text
+    assert '"/contas/confirmacao"' in js
+    assert "aviso-conta-texto\").textContent" in js
+
+
+def test_tela_de_historico(cliente):
+    html = _html(cliente)
+    assert 'id="tela-historico"' in html
+    assert 'data-acao="ir-historico"' in html
+    assert "em-breve" not in html  # o histórico deixou de ser "em breve"
+    js = cliente.get("/app.js").text
+    assert '"/historico"' in js
+    # o nome do arquivo vem de quem enviou: nada de innerHTML no histórico
+    inicio = js.index("function criarItemDoHistorico")
+    trecho = js[inicio:js.index("async function apagarDoHistorico")]
+    assert "innerHTML" not in trecho
+
+
+def test_aviso_de_privacidade_fala_do_historico(cliente):
+    assert "o histórico guarda só um resumo" in _html(cliente)
+
+
+def test_cadastro_tem_aceite_dos_termos(cliente):
+    html = _html(cliente)
+    assert re.search(r'<input[^>]*id="entrada-aceite"[^>]*type="checkbox"', html)
+    assert 'href="/termos-de-uso"' in html
+    assert 'href="/politica-de-privacidade"' in html
+    assert "aceite_termos" in cliente.get("/app.js").text
+
+
+def test_rodape_com_os_documentos_em_toda_tela(cliente):
+    rodape = re.search(r"<footer.*?</footer>", _html(cliente), flags=re.S).group(0)
+    assert "/termos-de-uso" in rodape and "/politica-de-privacidade" in rodape
+
+
+def test_tela_minha_conta_com_baixar_e_excluir(cliente):
+    html = _html(cliente)
+    assert 'id="tela-conta"' in html
+    assert 'data-acao="baixar-dados"' in html
+    assert 'id="form-excluir"' in html
+    js = cliente.get("/app.js").text
+    assert '"/contas/eu"' in js and '"/contas/eu/dados"' in js

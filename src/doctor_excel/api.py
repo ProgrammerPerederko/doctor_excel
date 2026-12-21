@@ -7,6 +7,8 @@ e para os testes.
 """
 from __future__ import annotations
 
+import html
+import json
 import math
 import os
 import re
@@ -15,35 +17,49 @@ import time
 from collections import Counter, deque
 from collections.abc import Iterator
 from dataclasses import asdict
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from doctor_excel import correio
 from doctor_excel.contas import (
     DURACAO_DA_SESSAO,
     ContaJaExiste,
     ErroDeConta,
+    Usuario,
+    apagar_contas_nao_confirmadas,
     apagar_sessoes_expiradas,
     autenticar,
+    confirmar_email,
     criar_conta,
+    criar_link_de_confirmacao,
     criar_sessao,
+    dados_da_conta,
     encerrar_sessao,
+    excluir_conta,
     normalizar_email,
     usuario_da_sessao,
 )
 from doctor_excel.exportacao import exportar_csv, exportar_excel
+from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, registrar
 from doctor_excel.indicadores import gerar_relatorio
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, ErroDeIngestao, ler_planilha
-from doctor_excel.persistencia import Processamento, apagar_antigos, criar_banco, processar
-from doctor_excel.qualidade import diagnosticar
+from doctor_excel.persistencia import (
+    Processamento,
+    apagar_antigos,
+    carregar_problemas,
+    criar_banco,
+    processar,
+)
+from doctor_excel.qualidade import Gravidade, Problema, diagnosticar
 from doctor_excel.tratamento import Opcoes
 
 TAMANHO_MAXIMO_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -191,6 +207,7 @@ def banco_em_dia(
     banco temporário, e a retenção continua rodando por cima dele."""
     apagar_antigos(conexao, RETENCAO_DIAS)
     apagar_sessoes_expiradas(conexao)
+    apagar_contas_nao_confirmadas(conexao)
     return conexao
 
 
@@ -450,8 +467,50 @@ class CredenciaisEntrada(BaseModel):
     senha: str
 
 
+class CadastroEntrada(CredenciaisEntrada):
+    aceite_termos: bool = False
+
+
+class SenhaEntrada(BaseModel):
+    senha: str
+
+
+# Versão dos Termos de uso e da Política de privacidade. Mudou o texto? Mude a versão:
+# o aceite de cada conta fica registrado com a versão que a pessoa leu.
+TERMOS_VERSAO = "2026-12-20"
+TERMOS_DATA = "20/12/2026"
+
+
 class ContaSaida(BaseModel):
     email: str
+    confirmado: bool
+
+    @classmethod
+    def de(cls, usuario: Usuario) -> ContaSaida:
+        return cls(email=usuario.email, confirmado=usuario.confirmado)
+
+
+# O link do e-mail usa este endereço, e NUNCA o cabeçalho Host do pedido: o Host vem de
+# quem faz o pedido, e um atacante poderia fazer o nosso e-mail apontar para o site dele.
+URL_PUBLICA = os.environ.get("DOCTOR_EXCEL_URL_PUBLICA", "http://127.0.0.1:8000").rstrip("/")
+# Reenviar o link: no máximo 3 por hora para cada conta (não vira fábrica de spam).
+reenvios_de_confirmacao = LimitadorDeEnvios(maximo=3, janela=60 * 60)
+
+
+def _mandar_link_de_confirmacao(conexao: sqlite3.Connection, usuario: Usuario) -> None:
+    link = f"{URL_PUBLICA}/confirmar-email?token={criar_link_de_confirmacao(conexao, usuario)}"
+    correio.enviar(correio.Mensagem(
+        para=usuario.email,
+        assunto="Confirme seu e-mail no Doctor Excel",
+        texto=(
+            "Olá!\n\n"
+            "Para confirmar o e-mail da sua conta no Doctor Excel, abra o link abaixo. "
+            "Ele vale por 24 horas e só pode ser usado uma vez:\n\n"
+            f"{link}\n\n"
+            "Se não foi você quem criou a conta, ignore este e-mail: sem a confirmação, "
+            "a conta e o e-mail são apagados em 7 dias.\n"
+        ),
+    ))
 
 
 def _gravar_sessao(resposta: Response, request: Request, token: str) -> None:
@@ -467,16 +526,47 @@ def _gravar_sessao(resposta: Response, request: Request, token: str) -> None:
 # As rotas de conta são "def", e não "async def": o FastAPI já as roda numa thread,
 # então o Argon2 (lento de propósito) não trava o servidor. Ver a issue #75.
 @app.post("/contas", status_code=201, response_model=ContaSaida)
-def cadastrar(dados: CredenciaisEntrada, request: Request, response: Response,
+def cadastrar(dados: CadastroEntrada, request: Request, response: Response,
               conexao: Conexao) -> ContaSaida:
+    if not dados.aceite_termos:
+        raise HTTPException(status_code=422, detail="Para criar a conta, aceite os Termos de uso "
+                                                    "e a Política de privacidade.")
     try:
-        usuario = criar_conta(conexao, dados.email, dados.senha)
+        usuario = criar_conta(conexao, dados.email, dados.senha, TERMOS_VERSAO)
     except ContaJaExiste as erro:
         raise HTTPException(status_code=409, detail=str(erro)) from erro
     except ErroDeConta as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from erro
     _gravar_sessao(response, request, criar_sessao(conexao, usuario))
-    return ContaSaida(email=usuario.email)
+    _mandar_link_de_confirmacao(conexao, usuario)
+    return ContaSaida.de(usuario)
+
+
+@app.get("/confirmar-email")
+def abrir_link_de_confirmacao(conexao: Conexao, token: str = "") -> RedirectResponse:
+    """O link do e-mail. Volta para o site, que mostra se deu certo."""
+    resultado = "ok" if confirmar_email(conexao, token) else "invalida"
+    return RedirectResponse(f"/?confirmacao={resultado}", status_code=303)
+
+
+@app.post("/contas/confirmacao", status_code=204)
+def reenviar_link(request: Request, conexao: Conexao) -> Response:
+    usuario = _usuario_logado(request, conexao)
+    if usuario.confirmado:
+        raise HTTPException(status_code=409, detail="Seu e-mail já está confirmado.")
+    if segundos := reenvios_de_confirmacao.esperar(str(usuario.id)):
+        raise HTTPException(status_code=429, headers={"Retry-After": str(segundos)},
+                            detail="Você já pediu vários links. Confira a caixa de spam ou "
+                                   "tente de novo mais tarde.")
+    _mandar_link_de_confirmacao(conexao, usuario)
+    return Response(status_code=204)
+
+
+def _usuario_logado(request: Request, conexao: sqlite3.Connection) -> Usuario:
+    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
+    if usuario is None:
+        raise HTTPException(status_code=401, detail="Entre na sua conta.")
+    return usuario
 
 
 @app.post("/sessao", response_model=ContaSaida)
@@ -496,15 +586,12 @@ def entrar(dados: CredenciaisEntrada, request: Request, response: Response,
         raise HTTPException(status_code=401, detail="E-mail ou senha incorretos.")
     tentativas_de_login.liberar(chave)
     _gravar_sessao(response, request, criar_sessao(conexao, usuario))
-    return ContaSaida(email=usuario.email)
+    return ContaSaida.de(usuario)
 
 
 @app.get("/sessao", response_model=ContaSaida)
 def quem_entrou(request: Request, conexao: Conexao) -> ContaSaida:
-    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
-    if usuario is None:
-        raise HTTPException(status_code=401, detail="Ninguém entrou.")
-    return ContaSaida(email=usuario.email)
+    return ContaSaida.de(_usuario_logado(request, conexao))
 
 
 @app.delete("/sessao", status_code=204)
@@ -513,6 +600,121 @@ def sair(request: Request, conexao: Conexao) -> Response:
     resposta = Response(status_code=204)
     resposta.delete_cookie(COOKIE_DA_SESSAO, path="/", httponly=True, samesite="lax")
     return resposta
+
+
+# ---------- direitos do titular (LGPD, art. 18) ----------
+
+@app.get("/contas/eu/dados")
+def baixar_meus_dados(request: Request, conexao: Conexao) -> Response:
+    """Tudo o que guardamos sobre a conta, num arquivo JSON (acesso e portabilidade)."""
+    usuario = _usuario_logado(request, conexao)
+    dados = {
+        "gerado_em": datetime.now(UTC).isoformat(),
+        "sobre": "Dados da sua conta no Doctor Excel (LGPD, art. 18). As planilhas tratadas "
+                 "não ficam ligadas à conta e são apagadas automaticamente no prazo de "
+                 f"{RETENCAO_DIAS} dias.",
+        **dados_da_conta(conexao, usuario.id),
+        "historico": [asdict(item) for item in listar(conexao, usuario.id)],
+    }
+    return Response(
+        content=json.dumps(dados, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="meus-dados-doctor-excel.json"',
+                 "Cache-Control": "no-store"})
+
+
+@app.delete("/contas/eu", status_code=204)
+def excluir_minha_conta(dados: SenhaEntrada, request: Request, conexao: Conexao) -> Response:
+    """Apaga a conta e tudo o que está ligado a ela. Pede a senha de novo: quem pegou o
+    computador aberto, ou uma sessão roubada, não consegue apagar a conta sozinho."""
+    usuario = _usuario_logado(request, conexao)
+    if segundos := tentativas_de_login.bloqueado(usuario.email):
+        raise HTTPException(status_code=429, headers={"Retry-After": str(segundos)},
+                            detail="Muitas tentativas. Tente de novo mais tarde.")
+    if autenticar(conexao, usuario.email, dados.senha) is None:
+        tentativas_de_login.registrar(usuario.email)
+        raise HTTPException(status_code=401, detail="Senha incorreta.")
+    excluir_conta(conexao, usuario.id)
+    resposta = Response(status_code=204)
+    resposta.delete_cookie(COOKIE_DA_SESSAO, path="/", httponly=True, samesite="lax")
+    return resposta
+
+
+# ---------- termos e política ----------
+
+PASTA_PAGINAS = Path(__file__).parent / "paginas"
+
+
+def _contato_de_privacidade() -> str:
+    return (os.environ.get("DOCTOR_EXCEL_CONTATO_PRIVACIDADE")
+            or "(contato não configurado: defina DOCTOR_EXCEL_CONTATO_PRIVACIDADE)")
+
+
+def _pagina(arquivo: str, titulo: str) -> HTMLResponse:
+    """Monta a página com os valores da configuração. Cada valor passa pelo html.escape:
+    o contato vem de uma variável de ambiente e não pode virar HTML."""
+    valores = {"versao": TERMOS_VERSAO, "data": TERMOS_DATA,
+               "contato": _contato_de_privacidade(), "retencao_dias": str(RETENCAO_DIAS)}
+    conteudo = (PASTA_PAGINAS / arquivo).read_text("utf-8")
+    for chave, valor in valores.items():
+        conteudo = conteudo.replace("{{" + chave + "}}", html.escape(valor))
+    pagina = (PASTA_PAGINAS / "_modelo.html").read_text("utf-8")
+    pagina = pagina.replace("{{titulo}}", html.escape(titulo)).replace("{{conteudo}}", conteudo)
+    return HTMLResponse(pagina)
+
+
+@app.get("/politica-de-privacidade", response_class=HTMLResponse)
+def politica_de_privacidade() -> HTMLResponse:
+    return _pagina("politica-de-privacidade.html", "Política de privacidade")
+
+
+@app.get("/termos-de-uso", response_class=HTMLResponse)
+def termos_de_uso() -> HTMLResponse:
+    return _pagina("termos-de-uso.html", "Termos de uso")
+
+
+# ---------- histórico ----------
+
+class ItemDoHistoricoSaida(BaseModel):
+    id: int
+    criado_em: str
+    tipo: str
+    arquivo: str
+    linhas: int
+    problemas: dict[str, int]
+    area: str | None
+    indicadores: list[dict]
+    linhas_depois: int | None
+    total_alteracoes: int | None
+
+
+def _dono_do_historico(request: Request, conexao: sqlite3.Connection) -> Usuario:
+    usuario = _usuario_logado(request, conexao)
+    if not usuario.confirmado:
+        raise HTTPException(status_code=403,
+                            detail="Confirme seu e-mail para começar a guardar o histórico.")
+    return usuario
+
+
+@app.get("/historico", response_model=list[ItemDoHistoricoSaida])
+def ver_historico(request: Request, conexao: Conexao) -> list[ItemDoHistoricoSaida]:
+    usuario = _dono_do_historico(request, conexao)
+    return [ItemDoHistoricoSaida(**asdict(item)) for item in listar(conexao, usuario.id)]
+
+
+@app.delete("/historico/{item_id}", status_code=204)
+def apagar_do_historico(item_id: int, request: Request, conexao: Conexao) -> Response:
+    usuario = _dono_do_historico(request, conexao)
+    if not apagar_item(conexao, usuario.id, item_id):
+        # 404 também para o item de outra pessoa: nem confirma que o id existe.
+        raise HTTPException(status_code=404, detail="Item não encontrado no seu histórico.")
+    return Response(status_code=204)
+
+
+@app.delete("/historico", status_code=204)
+def apagar_historico(request: Request, conexao: Conexao) -> Response:
+    apagar_tudo(conexao, _dono_do_historico(request, conexao).id)
+    return Response(status_code=204)
 
 
 @app.get("/privacidade")
@@ -528,14 +730,17 @@ def saude() -> dict[str, str]:
 
 
 @app.post("/diagnostico", response_model=DiagnosticoSaida)
-async def diagnostico(arquivo: UploadFile) -> DiagnosticoSaida:
+async def diagnostico(arquivo: UploadFile, request: Request,
+                      conexao: Conexao) -> DiagnosticoSaida:
     conteudo = await ler_com_limite(arquivo)
     # O pandas é lento e não é async: rodar aqui dentro seguraria o loop de eventos
     # e o site inteiro esperaria. Numa thread, as outras requisições seguem atendidas.
-    return await run_in_threadpool(_diagnosticar, conteudo, arquivo.filename or "")
+    return await run_in_threadpool(_diagnosticar, conexao, _quem_guarda_historico(request, conexao),
+                                   conteudo, arquivo.filename or "")
 
 
-def _diagnosticar(conteudo: bytes, nome: str) -> DiagnosticoSaida:
+def _diagnosticar(conexao: sqlite3.Connection, usuario: Usuario | None, conteudo: bytes,
+                  nome: str) -> DiagnosticoSaida:
     try:
         bruta = ler_planilha(conteudo, nome)
     except ErroDeIngestao as erro:
@@ -543,14 +748,30 @@ def _diagnosticar(conteudo: bytes, nome: str) -> DiagnosticoSaida:
         # Qualquer outro erro é bug nosso e deve aparecer como 500.
         raise HTTPException(status_code=422, detail=str(erro)) from erro
 
+    problemas = diagnosticar(bruta.dados)
+    if usuario:
+        registrar(conexao, usuario.id, Resumo(
+            tipo="diagnostico", arquivo=nome, linhas=len(bruta.dados),
+            problemas=_contar_por_gravidade(problemas)))
     return DiagnosticoSaida(
         arquivo=bruta.arquivo,
         hash_sha256=bruta.hash_sha256,
         linha_cabecalho=bruta.linha_cabecalho,
         total_linhas=len(bruta.dados),
         colunas=[c for c in bruta.dados.columns if c != COLUNA_LINHA_ORIGEM],
-        problemas=[ProblemaSaida(**asdict(p)) for p in diagnosticar(bruta.dados)],
+        problemas=[ProblemaSaida(**asdict(p)) for p in problemas],
     )
+
+
+def _contar_por_gravidade(problemas: list[Problema]) -> dict[str, int]:
+    contagem = Counter(p.gravidade for p in problemas)
+    return {g.value: contagem.get(g, 0) for g in Gravidade}
+
+
+def _quem_guarda_historico(request: Request, conexao: sqlite3.Connection) -> Usuario | None:
+    """A conta logada, se ela confirmou o e-mail. Senão, nada vai para o histórico."""
+    usuario = usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO))
+    return usuario if usuario and usuario.confirmado else None
 
 
 def _processar(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
@@ -574,7 +795,7 @@ def _para_tela(valor: object) -> str | None:
 
 
 @app.post("/tratamento", response_model=TratamentoSaida)
-async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
+async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario, request: Request,
                      conexao: Conexao) -> TratamentoSaida:
     """Trata a planilha e devolve a área, os KPIs, as sugestões e o que mudou.
 
@@ -583,11 +804,12 @@ async def tratamento(arquivo: UploadFile, opcoes: OpcoesDoFormulario,
     conteudo = await ler_com_limite(arquivo)
     nome = arquivo.filename or ""
     # Leitura, tratamento, banco e KPIs rodam numa thread (ver /diagnostico).
-    return await run_in_threadpool(_montar_tratamento, conexao, conteudo, nome, opcoes)
+    return await run_in_threadpool(_montar_tratamento, conexao, conteudo, nome, opcoes,
+                                   _quem_guarda_historico(request, conexao))
 
 
 def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
-                       opcoes: Opcoes) -> TratamentoSaida:
+                       opcoes: Opcoes, usuario: Usuario | None = None) -> TratamentoSaida:
     feito = _processar(conexao, conteudo, nome, opcoes)
     relatorio = gerar_relatorio(feito.tratamento)
     (linhas_antes,) = conexao.execute(
@@ -595,6 +817,14 @@ def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
     ).fetchone()
     alteracoes = feito.tratamento.alteracoes
     area = relatorio.area
+    if usuario:
+        registrar(conexao, usuario.id, Resumo(
+            tipo="tratamento", arquivo=nome, linhas=linhas_antes,
+            problemas=_contar_por_gravidade(carregar_problemas(conexao, feito.arquivo_id)),
+            area=area.area.value if area else None,
+            indicadores=[{"nome": i.nome, "valor": i.valor, "unidade": i.unidade}
+                         for i in relatorio.indicadores],
+            linhas_depois=len(feito.tratamento.dados), total_alteracoes=len(alteracoes)))
     return TratamentoSaida(
         arquivo=nome,
         linhas_antes=linhas_antes,

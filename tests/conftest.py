@@ -50,8 +50,15 @@ def bronze():
 def _zerar_limite_de_envios():
     """Todos os testes enviam do mesmo "IP de teste". Sem zerar a contagem antes de
     cada teste, os envios de um teste estourariam o limite (#77) dos seguintes."""
-    from doctor_excel.api import limitador, tentativas_de_login
+    from doctor_excel.api import limitador, reenvios_de_confirmacao, tentativas_de_login
 
     limitador.zerar()
     tentativas_de_login.zerar()
+    reenvios_de_confirmacao.zerar()
 
+
+
+@pytest.fixture(autouse=True)
+def _nunca_mandar_email_de_verdade(monkeypatch):
+    """Mesmo que o .env de quem roda os testes tenha um SMTP configurado."""
+    monkeypatch.delenv("DOCTOR_EXCEL_SMTP_HOST", raising=False)

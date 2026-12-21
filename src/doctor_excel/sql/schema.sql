@@ -81,7 +81,10 @@ CREATE TABLE IF NOT EXISTS usuarios (
     id          INTEGER PRIMARY KEY,
     email       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     senha_hash  TEXT    NOT NULL,
-    criado_em   TEXT    NOT NULL
+    criado_em   TEXT    NOT NULL,
+    email_confirmado_em TEXT,         -- NULL enquanto a pessoa não abrir o link
+    termos_versao       TEXT,         -- versão dos Termos e da Política aceitos no cadastro
+    termos_aceitos_em   TEXT          -- quando aceitou (prova do aceite, LGPD art. 8º)
 );
 
 -- O token da sessão só existe no cookie de quem entrou. Aqui fica o hash SHA-256
@@ -93,3 +96,28 @@ CREATE TABLE IF NOT EXISTS sessoes (
     expira_em   TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessoes_expira_em ON sessoes (expira_em);
+
+-- Links de confirmação do e-mail. Como nas sessões, só o hash do token.
+CREATE TABLE IF NOT EXISTS confirmacoes_email (
+    token_hash  TEXT    PRIMARY KEY,
+    usuario_id  INTEGER NOT NULL REFERENCES usuarios (id) ON DELETE CASCADE,
+    expira_em   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_confirmacoes_usuario ON confirmacoes_email (usuario_id);
+
+-- Histórico de cada conta: só o resumo de cada planilha, nunca o conteúdo.
+-- Vai embora junto com a conta (ON DELETE CASCADE).
+CREATE TABLE IF NOT EXISTS historico (
+    id                INTEGER PRIMARY KEY,
+    usuario_id        INTEGER NOT NULL REFERENCES usuarios (id) ON DELETE CASCADE,
+    criado_em         TEXT    NOT NULL,
+    tipo              TEXT    NOT NULL CHECK (tipo IN ('diagnostico', 'tratamento')),
+    arquivo           TEXT    NOT NULL,
+    linhas            INTEGER NOT NULL,
+    problemas         TEXT    NOT NULL,   -- JSON: {"alta": 2, "media": 1, "baixa": 0}
+    area              TEXT,
+    indicadores       TEXT    NOT NULL,   -- JSON: [{"nome", "valor", "unidade"}]
+    linhas_depois     INTEGER,
+    total_alteracoes  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_historico_usuario ON historico (usuario_id, id);
