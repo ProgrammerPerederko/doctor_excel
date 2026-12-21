@@ -225,3 +225,9 @@ def test_dashboard_nao_usa_innerhtml_nem_biblioteca_externa(cliente):
 def test_cada_grafico_tem_tabela(cliente):
     js = cliente.get("/app.js").text
     assert "Ver tabela" in js
+
+
+def test_opcao_de_padronizar_variacoes(cliente):
+    html = _html(cliente)
+    assert re.search(r'<input type="checkbox" name="padronizar_variacoes" checked>', html)
+    assert "variacao_de_escrita" in cliente.get("/app.js").text
