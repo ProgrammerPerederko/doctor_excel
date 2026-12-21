@@ -181,3 +181,11 @@ def test_excluir_conta_nao_apaga_a_de_outra_pessoa(cliente, banco):
     con = sqlite3.connect(banco)
     assert [e for (e,) in con.execute("SELECT email FROM usuarios")] == ["bia@exemplo.com"]
     con.close()
+
+
+def test_contato_padrao_e_o_email_oficial_do_projeto(cliente, monkeypatch):
+    monkeypatch.delenv("DOCTOR_EXCEL_CONTATO_PRIVACIDADE", raising=False)
+    for rota in ("/politica-de-privacidade", "/termos-de-uso"):
+        texto = cliente.get(rota).text
+        assert "doctorexceloficial@gmail.com" in texto
+        assert "não configurado" not in texto

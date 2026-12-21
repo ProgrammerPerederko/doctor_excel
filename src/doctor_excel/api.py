@@ -645,9 +645,13 @@ def excluir_minha_conta(dados: SenhaEntrada, request: Request, conexao: Conexao)
 PASTA_PAGINAS = Path(__file__).parent / "paginas"
 
 
+# O e-mail oficial do projeto, criado só para isso: nenhum e-mail pessoal no repositório.
+# Quem hospedar uma cópia própria troca pela variável de ambiente.
+CONTATO_PADRAO = "doctorexceloficial@gmail.com"
+
+
 def _contato_de_privacidade() -> str:
-    return (os.environ.get("DOCTOR_EXCEL_CONTATO_PRIVACIDADE")
-            or "(contato não configurado: defina DOCTOR_EXCEL_CONTATO_PRIVACIDADE)")
+    return os.environ.get("DOCTOR_EXCEL_CONTATO_PRIVACIDADE") or CONTATO_PADRAO
 
 
 def _pagina(arquivo: str, titulo: str) -> HTMLResponse:

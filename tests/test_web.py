@@ -201,3 +201,27 @@ def test_tela_minha_conta_com_baixar_e_excluir(cliente):
     assert 'id="form-excluir"' in html
     js = cliente.get("/app.js").text
     assert '"/contas/eu"' in js and '"/contas/eu/dados"' in js
+
+
+# ---------- dashboard (#100) ----------
+
+def test_resultado_tem_relatorio_e_dashboard(cliente):
+    html = _html(cliente)
+    assert 'data-visao="relatorio"' in html
+    assert 'data-visao="dashboard"' in html
+    assert 'id="res-dashboard"' in html
+
+
+def test_dashboard_nao_usa_innerhtml_nem_biblioteca_externa(cliente):
+    """Rótulos dos gráficos vêm da planilha (nomes de cliente, produto): só textContent.
+    E nada de script de fora: a CSP do site bloquearia, e o dado não sai do site."""
+    js = cliente.get("/app.js").text
+    inicio = js.index("// ---------- dashboard ----------")
+    trecho = js[inicio:js.index("// ---------- fim do dashboard ----------")]
+    assert "innerHTML" not in trecho
+    assert "<script src=\"http" not in _html(cliente)
+
+
+def test_cada_grafico_tem_tabela(cliente):
+    js = cliente.get("/app.js").text
+    assert "Ver tabela" in js
