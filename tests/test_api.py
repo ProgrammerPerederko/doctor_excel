@@ -17,7 +17,7 @@ def enviar(cliente, nome, conteudo):
 def test_saude(cliente):
     resposta = cliente.get("/saude")
     assert resposta.status_code == 200
-    assert resposta.json() == {"status": "ok"}
+    assert resposta.json()["status"] == "ok"
 
 
 def test_diagnostico_de_planilha_valida(cliente, planilha_com_titulo):

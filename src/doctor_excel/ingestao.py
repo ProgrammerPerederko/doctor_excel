@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import os
 import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -60,6 +61,15 @@ class PlanilhaBruta:
     ingerido_em: datetime
 
 
+# Uma planilha enorme ocupa o banco (e a CPU) sozinha: no Supabase grátis, umas poucas
+# de 100 mil linhas encheriam os 500 MB. Acima disto, a planilha é recusada.
+MAXIMO_DE_LINHAS = int(os.environ.get("DOCTOR_EXCEL_MAXIMO_DE_LINHAS", "50000"))
+
+
+def _numero(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
 def ler_arquivo(caminho: str | Path) -> PlanilhaBruta:
     caminho = Path(caminho)
     return ler_planilha(caminho.read_bytes(), caminho.name)
@@ -68,6 +78,10 @@ def ler_arquivo(caminho: str | Path) -> PlanilhaBruta:
 def ler_planilha(conteudo: bytes, nome_arquivo: str) -> PlanilhaBruta:
     """Recebe bytes (e não um caminho) porque no site o arquivo chega pelo upload."""
     bruto = _carregar_sem_cabecalho(conteudo, nome_arquivo)
+    if len(bruto) > MAXIMO_DE_LINHAS:
+        raise ArquivoInvalido(
+            f"'{nome_arquivo}' tem {_numero(len(bruto))} linhas, e o limite é "
+            f"{_numero(MAXIMO_DE_LINHAS)}. Divida a planilha em partes menores.")
     if bruto.dropna(how="all").empty:
         raise PlanilhaVazia(f"'{nome_arquivo}' não tem nenhum dado")
 

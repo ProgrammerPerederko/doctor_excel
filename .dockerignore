@@ -1,0 +1,15 @@
+# Nada disto entra na imagem: segredos, ambiente local, bancos de teste e o histórico do Git.
+.env*
+.git
+.github
+.venv
+venv
+data
+*.sqlite
+tests
+exemplos
+scripts
+__pycache__
+.pytest_cache
+.ruff_cache
+.claude

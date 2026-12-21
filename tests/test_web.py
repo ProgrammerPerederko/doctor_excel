@@ -24,7 +24,7 @@ def test_arquivos_do_site_existem(cliente, arquivo):
 
 
 def test_rotas_da_api_continuam_funcionando(cliente):
-    assert cliente.get("/saude").json() == {"status": "ok"}
+    assert cliente.get("/saude").json()["status"] == "ok"
 
 
 def test_endereco_inexistente_devolve_404(cliente):

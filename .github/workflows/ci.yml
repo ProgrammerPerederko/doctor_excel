@@ -50,3 +50,37 @@ jobs:
       - run: pip install --require-hashes -r requirements-dev.txt
       - run: pip install --no-deps -e .
       - run: pytest
+
+  # Constrói a imagem de produção e sobe o container de verdade, em modo produção,
+  # contra um Postgres: pega Dockerfile quebrado, arquivo faltando no pacote e
+  # configuração de produção que não sobe.
+  docker:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: teste
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t doctor-excel .
+      - name: Sobe o container em modo produção
+        run: |
+          docker run -d --name site --network host \
+            -e DOCTOR_EXCEL_URL_PUBLICA=https://doctorexcel.exemplo.com \
+            -e DOCTOR_EXCEL_DATABASE_URL=postgresql://postgres:teste@localhost:5432/postgres \
+            -e DOCTOR_EXCEL_SMTP_HOST=smtp.exemplo.com \
+            -e DOCTOR_EXCEL_CABECALHO_DO_IP=fly-client-ip \
+            doctor-excel
+          for i in $(seq 1 30); do curl -sf http://localhost:8080/saude && break; sleep 1; done
+      - name: Confere o site
+        run: |
+          curl -sf http://localhost:8080/saude
+          curl -sf http://localhost:8080/ > /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/docs)" = 404
+          test "$(docker exec site id -u)" = 10001
+      - if: failure()
+        run: docker logs site
