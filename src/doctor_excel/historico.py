@@ -9,12 +9,20 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 # Os últimos itens de cada conta. Um histórico infinito guardaria dados sem motivo
 # e deixaria o banco crescer sem controle.
 MAXIMO_POR_CONTA = 200
+# Todo tratamento passa antes pelo diagnóstico. Se o item mais recente da conta é o
+# diagnóstico da mesma planilha (mesmo nome, mesmo número de linhas) feito há menos
+# disto, o tratamento ocupa o lugar dele: a mesma planilha não vira dois itens.
+JANELA_PARA_JUNTAR = timedelta(hours=1)
+
+
+def _agora() -> datetime:
+    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)
@@ -36,12 +44,25 @@ class ItemDoHistorico(Resumo):
 
 
 def registrar(conexao: sqlite3.Connection, usuario_id: int, resumo: Resumo) -> int:
+    agora = _agora()
+    arquivo = resumo.arquivo[:255]
     with conexao:
+        if resumo.tipo == "tratamento":
+            item_id = _diagnostico_para_juntar(conexao, usuario_id, arquivo, resumo.linhas, agora)
+            if item_id is not None:
+                conexao.execute(
+                    "UPDATE historico SET criado_em = ?, tipo = ?, problemas = ?, area = ?, "
+                    "indicadores = ?, linhas_depois = ?, total_alteracoes = ? "
+                    "WHERE id = ? AND usuario_id = ?",
+                    (agora.isoformat(), resumo.tipo, json.dumps(resumo.problemas), resumo.area,
+                     json.dumps(resumo.indicadores, ensure_ascii=False), resumo.linhas_depois,
+                     resumo.total_alteracoes, item_id, usuario_id))
+                return item_id
         cursor = conexao.execute(
             "INSERT INTO historico (usuario_id, criado_em, tipo, arquivo, linhas, problemas, "
             "area, indicadores, linhas_depois, total_alteracoes) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (usuario_id, datetime.now(UTC).isoformat(), resumo.tipo, resumo.arquivo[:255],
+            (usuario_id, agora.isoformat(), resumo.tipo, arquivo,
              resumo.linhas, json.dumps(resumo.problemas), resumo.area,
              json.dumps(resumo.indicadores, ensure_ascii=False), resumo.linhas_depois,
              resumo.total_alteracoes))
@@ -51,6 +72,20 @@ def registrar(conexao: sqlite3.Connection, usuario_id: int, resumo: Resumo) -> i
             "  SELECT id FROM historico WHERE usuario_id = ? ORDER BY id DESC LIMIT ?)",
             (usuario_id, usuario_id, MAXIMO_POR_CONTA))
     return cursor.lastrowid
+
+
+def _diagnostico_para_juntar(conexao: sqlite3.Connection, usuario_id: int, arquivo: str,
+                             linhas: int, agora: datetime) -> int | None:
+    """O id do item mais recente da conta, se ele for o diagnóstico desta planilha."""
+    linha = conexao.execute(
+        "SELECT id, tipo, arquivo, linhas, criado_em FROM historico WHERE usuario_id = ? "
+        "ORDER BY id DESC LIMIT 1", (usuario_id,)).fetchone()
+    if linha is None:
+        return None
+    item_id, tipo, arquivo_do_item, linhas_do_item, criado_em = linha
+    recente = datetime.fromisoformat(criado_em) >= agora - JANELA_PARA_JUNTAR
+    mesma = arquivo_do_item == arquivo and linhas_do_item == linhas
+    return item_id if tipo == "diagnostico" and mesma and recente else None
 
 
 def listar(conexao: sqlite3.Connection, usuario_id: int) -> list[ItemDoHistorico]:
