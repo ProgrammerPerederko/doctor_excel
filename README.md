@@ -361,5 +361,9 @@ Cada problema tem uma **dimensão** (completude, unicidade, validade, consistên
 
 Não envie planilhas com dados pessoais ou sigilosos para versões públicas do site (o próprio site avisa isso).
 
+## LGPD
+
+Os papéis da LGPD ficam em [`docs/lgpd/`](docs/lgpd/README.md): o [registro das operações de tratamento](docs/lgpd/registro-de-operacoes.md) (art. 37) e o [plano de resposta a incidentes](docs/lgpd/plano-de-incidentes.md) (art. 48 e Res. CD/ANPD 15/2024). Atualize os dois sempre que o site passar a guardar um dado novo, trocar de fornecedor ou mudar um prazo.
+
 ## Licença
 [MIT](LICENSE)
