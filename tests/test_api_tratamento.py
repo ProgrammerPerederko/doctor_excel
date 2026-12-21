@@ -1,14 +1,13 @@
 """API de tratamento: KPIs, sugestões e download."""
 import io
 import re
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 from doctor_excel.api import app, obter_conexao
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, dependencia
 
 CSV = (
     b"Pedido;Data da Venda;Cliente;Produto;Qtd;Valor Total\n"
@@ -21,20 +20,12 @@ CSV = (
 
 @pytest.fixture
 def banco(tmp_path):
-    return tmp_path / "teste.sqlite"
+    return banco_vazio(tmp_path)
 
 
 @pytest.fixture
 def cliente(banco):
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        try:
-            yield con
-        finally:
-            con.close()
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -71,7 +62,7 @@ def test_alteracoes_chegam_como_texto_para_a_tela(cliente):
 def test_mesmo_arquivo_nao_e_reprocessado(cliente, banco):
     tratar(cliente)
     tratar(cliente, nome="copia.csv")
-    with sqlite3.connect(banco) as con:
+    with banco() as con:
         assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 1
 
 
@@ -121,7 +112,7 @@ def test_formato_desconhecido_e_recusado(cliente):
 def test_arquivo_invalido_devolve_422_e_nao_salva_nada(cliente, banco):
     resposta = tratar(cliente, conteudo=b"isso nao e excel", nome="x.xlsx")
     assert resposta.status_code == 422
-    with sqlite3.connect(banco) as con:
+    with banco() as con:
         assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 0
 
 
@@ -145,15 +136,7 @@ def test_processamento_lento_nao_trava_as_outras_requisicoes(banco, monkeypatch,
 
     monkeypatch.setattr(api, funcao, lento)
 
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        try:
-            yield con
-        finally:
-            con.close()
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     try:
         # "with" faz todas as requisições usarem o mesmo loop de eventos, como no servidor
         with TestClient(app) as cliente:
@@ -186,11 +169,11 @@ def test_cada_conexao_apaga_o_que_passou_do_prazo(cliente, banco):
     from datetime import UTC, datetime, timedelta
 
     tratar(cliente)
-    with sqlite3.connect(banco) as con:
+    with banco() as con:
         velho = (datetime.now(UTC) - timedelta(days=30)).isoformat()
         con.execute("UPDATE arquivos SET ingerido_em = ?", (velho,))
     tratar(cliente, conteudo=CSV + b"4;04/02/2026;Duda;Fita;1;R$ 5,00\n")
-    with sqlite3.connect(banco) as con:
+    with banco() as con:
         assert con.execute("SELECT COUNT(*) FROM arquivos").fetchone()[0] == 1
 
 

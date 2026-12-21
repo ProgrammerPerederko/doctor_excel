@@ -26,3 +26,27 @@ jobs:
       - run: pip install --no-deps -e .
       - run: ruff check src tests
       - run: pytest
+  # A mesma suíte, agora contra Postgres (o banco do Supabase em produção). Pega SQL que
+  # só funciona no SQLite antes de chegar ao site no ar.
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: teste
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DOCTOR_EXCEL_TESTE_POSTGRES: postgresql://postgres:teste@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
+      - run: pip install --no-deps -e .
+      - run: pytest

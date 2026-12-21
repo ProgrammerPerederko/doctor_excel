@@ -1,31 +1,22 @@
 """Rotas de conta: cadastro, login, sessão, logout e CSRF (issue #89)."""
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from doctor_excel.api import app, obter_conexao
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, dependencia
 
 SENHA = "cabo-flexivel-2,5mm"
 
 
 @pytest.fixture
 def banco(tmp_path):
-    return tmp_path / "contas.sqlite"
+    return banco_vazio(tmp_path)
 
 
 @pytest.fixture
 def cliente(banco):
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        try:
-            yield con
-        finally:
-            con.close()
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -51,12 +42,7 @@ def test_cadastro_ja_entra_e_o_cookie_e_protegido(cliente):
 
 
 def test_cookie_e_secure_em_https(banco):
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        yield con
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     try:
         seguro = TestClient(app, base_url="https://testserver")
         assert "secure" in cadastrar(seguro).headers["set-cookie"].lower()
