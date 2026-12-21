@@ -370,6 +370,17 @@ CABECALHOS_DE_SEGURANCA = [
 SEM_CSP = ("/docs", "/redoc")
 
 
+def _politica_de_cache(caminho: str) -> bytes:
+    """Sem Cache-Control, o navegador decide sozinho por quanto tempo reaproveitar o
+    app.js e o estilo.css, e depois de uma atualização a pessoa vê o site antigo
+    (foi assim que a caixa de aceite dos termos sumiu). "no-cache" não é "não guardar":
+    o navegador guarda, mas confere com o servidor (ETag) se mudou; se não mudou, 304.
+    As fontes não mudam: podem ficar uma semana em cache."""
+    if caminho.startswith("/fontes/"):
+        return b"public, max-age=604800"
+    return b"no-cache"
+
+
 class CabecalhosDeSeguranca:
     """Middleware ASGI que acrescenta os cabeçalhos de segurança a toda resposta,
     inclusive aos erros e às recusas dos outros middlewares (por isso fica por fora)."""
@@ -388,9 +399,14 @@ class CabecalhosDeSeguranca:
             # HSTS: o navegador passa a usar sempre https. Em http não tem efeito.
             extras.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
 
+        cache = _politica_de_cache(scope["path"])
+
         async def enviar_com_cabecalhos(mensagem):
             if mensagem["type"] == "http.response.start":
-                mensagem["headers"] = [*mensagem.get("headers", []), *extras]
+                cabecalhos = list(mensagem.get("headers", []))
+                if not any(nome.lower() == b"cache-control" for nome, _ in cabecalhos):
+                    cabecalhos.append((b"cache-control", cache))
+                mensagem["headers"] = [*cabecalhos, *extras]
             await send(mensagem)
 
         await self.app(scope, receive, enviar_com_cabecalhos)
