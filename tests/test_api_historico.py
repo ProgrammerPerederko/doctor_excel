@@ -81,6 +81,14 @@ def test_sem_confirmar_nao_guarda(cliente):
     assert "Confirme" in resposta.json()["detail"]
 
 
+def test_diagnosticar_e_tratar_a_mesma_planilha_vira_um_item(cliente, caixa):
+    _entrar_confirmado(cliente, caixa)
+    _enviar(cliente, nome="vendas.xlsx")
+    _enviar(cliente, rota="/tratamento", nome="vendas.xlsx")
+    (item,) = cliente.get("/historico").json()
+    assert item["tipo"] == "tratamento"
+
+
 def test_diagnostico_e_tratamento_entram_no_historico(cliente, caixa):
     _entrar_confirmado(cliente, caixa)
     _enviar(cliente, nome="janeiro.xlsx")
