@@ -143,7 +143,9 @@ for sugestao in relatorio.sugestoes:
 ### Configuração
 | Variável | Padrão | Para quê |
 |---|---|---|
-| `DOCTOR_EXCEL_BANCO` | `data/doctor_excel.sqlite` | onde fica o banco SQLite |
+| `DOCTOR_EXCEL_DATABASE_URL` | (vazio) | URL do Postgres (Supabase). Definida, o site usa Postgres com pool de conexões; vazia, usa SQLite. **Contém a senha do banco: só no `.env` ou nas variáveis do servidor** |
+| `DOCTOR_EXCEL_CONEXOES` | `5` | tamanho máximo do pool de conexões com o Postgres |
+| `DOCTOR_EXCEL_BANCO` | `data/doctor_excel.sqlite` | onde fica o banco SQLite (quando não há `DOCTOR_EXCEL_DATABASE_URL`) |
 | `DOCTOR_EXCEL_ENVIOS_POR_MINUTO` | `20` | quantos envios cada IP pode fazer por minuto |
 | `DOCTOR_EXCEL_RETENCAO_DIAS` | `7` | depois de quantos dias as planilhas tratadas são apagadas |
 | `DOCTOR_EXCEL_CONTATO_PRIVACIDADE` | `doctorexceloficial@gmail.com` | canal para pedidos sobre dados pessoais, mostrado na Política de privacidade e nos Termos (LGPD, art. 9º e 41). Troque se hospedar uma cópia própria |
@@ -171,6 +173,29 @@ pip install --no-deps -e .
 ```
 
 O Dependabot abre PRs atualizando os locks, e a CI confere cada atualização antes do merge.
+
+## Banco de dados: SQLite ou Postgres (Supabase)
+
+No desenvolvimento e nos testes, o banco é um arquivo SQLite. Em produção, é o Postgres do **Supabase**: basta definir `DOCTOR_EXCEL_DATABASE_URL`, e o site cria as tabelas sozinho na primeira conexão.
+
+**Configurando o Supabase**
+1. Crie o projeto na região **South America (São Paulo)**: os dados ficam no Brasil.
+2. Em **Connect**, copie a URI do **Session pooler** (porta 5432). A *Direct connection*, no plano grátis, só funciona com IPv6, e o *Transaction pooler* não guarda o `search_path` entre os comandos.
+3. No `.env` (nunca no Git):
+   ```
+   DOCTOR_EXCEL_DATABASE_URL=postgresql://postgres.<projeto>:<senha>@aws-0-sa-east-1.pooler.supabase.com:5432/postgres?sslmode=require
+   ```
+   O `sslmode=require` obriga a conexão a ser criptografada.
+
+**Segurança no Supabase**
+- As tabelas ficam no schema `doctor_excel`, e **não no `public`**, que o Supabase expõe pela API REST automática (com a chave `anon`).
+- **RLS ligado** em todas as tabelas, sem nenhuma política, e sem permissão para os papéis `anon` e `authenticated`: mesmo que alguém exponha o schema por engano, a API não lê nem escreve nada. O site conecta como dono das tabelas.
+
+**Testes contra Postgres.** A suíte inteira roda nos dois bancos; a CI faz os dois. Para rodar no Postgres localmente:
+```bash
+DOCTOR_EXCEL_TESTE_POSTGRES=postgresql://postgres@127.0.0.1:5432/postgres pytest
+```
+Um teste confere que `schema.sql` (SQLite) e `schema_postgres.sql` têm as mesmas tabelas e colunas.
 
 ## Como o diagnóstico classifica os problemas
 Cada problema tem uma **dimensão** (completude, unicidade, validade, consistência ou acurácia) e uma **gravidade**:

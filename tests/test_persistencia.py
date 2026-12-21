@@ -24,6 +24,7 @@ from doctor_excel.persistencia import (
 )
 from doctor_excel.qualidade import diagnosticar
 from doctor_excel.tratamento import Opcoes, tratar
+from tests.apoio import banco_vazio, colunas, tabelas, usando_postgres
 
 CSV = (
     b"Data;Cliente;Valor\n"
@@ -34,9 +35,8 @@ CSV = (
 
 
 @pytest.fixture
-def conexao():
-    con = sqlite3.connect(":memory:")
-    criar_banco(con)
+def conexao(tmp_path):
+    con = banco_vazio(tmp_path)()
     yield con
     con.close()
 
@@ -47,10 +47,8 @@ def planilha():
 
 
 def test_cria_as_tabelas_documentadas(conexao):
-    tabelas = {n for (n,) in conexao.execute(
-        "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"arquivos", "linhas_bronze", "problemas", "tratamentos",
-            "linhas_silver", "alteracoes"} <= tabelas
+            "linhas_silver", "alteracoes"} <= tabelas(conexao)
 
 
 def test_criar_o_banco_duas_vezes_nao_da_erro(conexao):
@@ -191,7 +189,35 @@ def test_o_que_esta_dentro_do_prazo_fica(conexao):
     assert apagar_antigos(conexao, dias=7) == 0
 
 
+@pytest.mark.skipif(usando_postgres(), reason="EXPLAIN QUERY PLAN é do SQLite; com poucas "
+                    "linhas, o Postgres prefere varrer a tabela mesmo com o índice")
 def test_busca_por_data_usa_indice(conexao):
     plano = " ".join(str(linha) for linha in conexao.execute(
         "EXPLAIN QUERY PLAN DELETE FROM arquivos WHERE ingerido_em < ?", ("x",)))
     assert "idx_arquivos_ingerido_em" in plano
+
+
+@pytest.mark.skipif(not usando_postgres(), reason="compara com o Postgres da CI")
+def test_schemas_do_sqlite_e_do_postgres_tem_as_mesmas_colunas(conexao, tmp_path):
+    """Quem acrescentar uma coluna no schema.sql e esquecer o schema_postgres.sql (ou o
+    contrário) quebra aqui, e não em produção."""
+    sqlite = sqlite3.connect(tmp_path / "comparar.sqlite")
+    criar_banco(sqlite)
+    nomes = tabelas(conexao)
+    assert nomes == {n for (n,) in sqlite.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for tabela in nomes:
+        no_sqlite = {linha[1] for linha in sqlite.execute(f"PRAGMA table_info({tabela})")}
+        assert colunas(conexao, tabela) == no_sqlite, tabela
+    sqlite.close()
+
+
+def test_nome_com_caractere_nulo_nao_derruba_o_banco(conexao):
+    """O Postgres recusa \\x00 em texto; um nome de arquivo malicioso não pode virar erro 500."""
+    from doctor_excel.ingestao import ler_planilha
+
+    planilha = ler_planilha(CSV, "vendas\x00.csv")
+    arquivo_id = salvar_arquivo(conexao, planilha)
+    (nome,) = conexao.execute("SELECT nome FROM arquivos WHERE id = ?", (arquivo_id,)).fetchone()
+    if usando_postgres():
+        assert nome == "vendas.csv"

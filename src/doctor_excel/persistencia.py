@@ -20,6 +20,7 @@ from importlib.resources import files
 
 import pandas as pd
 
+from doctor_excel.banco import e_postgres
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM, PlanilhaBruta, ler_planilha
 from doctor_excel.qualidade import Dimensao, Gravidade, Problema, diagnosticar
 from doctor_excel.tratamento import (
@@ -80,6 +81,12 @@ _COLUNAS_NOVAS = (
 
 def criar_banco(conexao: sqlite3.Connection) -> None:
     """Cria as tabelas, se ainda não existirem. Pode ser chamado mais de uma vez."""
+    if e_postgres(conexao):
+        script = files("doctor_excel").joinpath("sql/schema_postgres.sql").read_text("utf-8")
+        conexao.executescript(script)
+        for tabela, coluna, tipo in _COLUNAS_NOVAS:
+            conexao.execute(f"ALTER TABLE {tabela} ADD COLUMN IF NOT EXISTS {coluna} {tipo}")
+        return
     conexao.executescript(files("doctor_excel").joinpath("sql/schema.sql").read_text("utf-8"))
     for tabela, coluna, tipo in _COLUNAS_NOVAS:
         existentes = {linha[1] for linha in conexao.execute(f"PRAGMA table_info({tabela})")}
@@ -108,10 +115,10 @@ def salvar_arquivo(conexao: sqlite3.Connection, planilha: PlanilhaBruta) -> int:
     colunas = [n for n in dados.columns if n != COLUNA_LINHA_ORIGEM]
     cursor = conexao.execute(
         "INSERT INTO arquivos (hash_sha256, nome, linha_cabecalho, ingerido_em, colunas) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?) RETURNING id",
         (planilha.hash_sha256, planilha.arquivo, planilha.linha_cabecalho,
          planilha.ingerido_em.isoformat(), json.dumps(colunas, ensure_ascii=False)))
-    arquivo_id = cursor.lastrowid
+    (arquivo_id,) = cursor.fetchone()
     posicoes = [i for i, n in enumerate(dados.columns) if n != COLUNA_LINHA_ORIGEM]
     conexao.executemany(
         "INSERT INTO linhas_bronze (arquivo_id, linha_origem, valores) VALUES (?, ?, ?)",
@@ -163,9 +170,9 @@ def salvar_tratamento(conexao: sqlite3.Connection, arquivo_id: int, opcoes: Opco
     colunas = [{"nome": n, "tipo": resultado.tipos[n].value}
                for n in dados.columns if n != COLUNA_LINHA_ORIGEM]
     cursor = conexao.execute(
-        "INSERT INTO tratamentos (arquivo_id, opcoes, colunas) VALUES (?, ?, ?)",
+        "INSERT INTO tratamentos (arquivo_id, opcoes, colunas) VALUES (?, ?, ?) RETURNING id",
         (arquivo_id, opcoes_em_json(opcoes), json.dumps(colunas, ensure_ascii=False)))
-    tratamento_id = cursor.lastrowid
+    (tratamento_id,) = cursor.fetchone()
     nomes = [c["nome"] for c in colunas]
     conexao.executemany(
         "INSERT INTO linhas_silver (tratamento_id, posicao, linha_origem, valores) "

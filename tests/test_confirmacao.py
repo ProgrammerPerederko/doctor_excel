@@ -16,14 +16,14 @@ from doctor_excel.contas import (
     usuario_da_sessao,
 )
 from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, usando_postgres
 
 SENHA = "cabo-flexivel-2,5mm"
 
 
 @pytest.fixture
-def conexao():
-    con = sqlite3.connect(":memory:")
-    criar_banco(con)
+def conexao(tmp_path):
+    con = banco_vazio(tmp_path)()
     yield con
     con.close()
 
@@ -97,6 +97,7 @@ def test_conta_sem_confirmar_some_depois_de_7_dias(conexao, ana, monkeypatch):
     assert conexao.execute("SELECT COUNT(*) FROM sessoes").fetchone() == (0,)
 
 
+@pytest.mark.skipif(usando_postgres(), reason="o banco antigo era SQLite")
 def test_banco_antigo_ganha_a_coluna_nova(tmp_path):
     """Quem já tinha o banco de antes desta versão não pode ficar com o site quebrado."""
     caminho = tmp_path / "antigo.sqlite"

@@ -1,6 +1,5 @@
 """Contas: senha, sessão e o que nunca pode vazar (issue #89)."""
 import hashlib
-import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -17,15 +16,14 @@ from doctor_excel.contas import (
     encerrar_sessao,
     usuario_da_sessao,
 )
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio
 
 SENHA = "cabo-flexivel-2,5mm"
 
 
 @pytest.fixture
-def conexao():
-    con = sqlite3.connect(":memory:")
-    criar_banco(con)
+def conexao(tmp_path):
+    con = banco_vazio(tmp_path)()
     yield con
     con.close()
 

@@ -1,13 +1,12 @@
 """Rotas da confirmação de e-mail (issue #95)."""
 import re
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from doctor_excel import correio
 from doctor_excel.api import app, obter_conexao
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, dependencia
 
 SENHA = "cabo-flexivel-2,5mm"
 
@@ -21,17 +20,9 @@ def caixa(monkeypatch):
 
 @pytest.fixture
 def cliente(tmp_path, caixa):
-    banco = tmp_path / "confirmacao.sqlite"
+    banco = banco_vazio(tmp_path)
 
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        try:
-            yield con
-        finally:
-            con.close()
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

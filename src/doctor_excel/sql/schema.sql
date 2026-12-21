@@ -121,3 +121,9 @@ CREATE TABLE IF NOT EXISTS historico (
     total_alteracoes  INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_historico_usuario ON historico (usuario_id, id);
+
+-- Índices nas chaves estrangeiras: apagar uma planilha ou uma conta (ON DELETE CASCADE)
+-- não precisa varrer as tabelas inteiras.
+CREATE INDEX IF NOT EXISTS idx_problemas_arquivo ON problemas (arquivo_id);
+CREATE INDEX IF NOT EXISTS idx_alteracoes_tratamento ON alteracoes (tratamento_id);
+CREATE INDEX IF NOT EXISTS idx_sessoes_usuario ON sessoes (usuario_id);

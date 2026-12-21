@@ -31,6 +31,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from doctor_excel import correio
+from doctor_excel.banco import conexao_postgres, url_do_postgres
 from doctor_excel.contas import (
     DURACAO_DA_SESSAO,
     ContaJaExiste,
@@ -167,12 +168,28 @@ class TratamentoSaida(BaseModel):
 
 # ---------- banco ----------
 
-def obter_conexao() -> Iterator[sqlite3.Connection]:
-    """Uma conexão por requisição. O caminho vem de DOCTOR_EXCEL_BANCO (padrão: data/).
+_postgres_pronto = False
 
-    check_same_thread=False porque o FastAPI pode abrir a conexão numa thread e
-    usá-la em outra. É seguro aqui: cada requisição tem a sua própria conexão.
+
+def obter_conexao() -> Iterator[sqlite3.Connection]:
+    """Uma conexão por requisição.
+
+    Com DOCTOR_EXCEL_DATABASE_URL (produção, Supabase): uma conexão emprestada do pool
+    de Postgres, devolvida no fim da requisição. As tabelas são criadas uma vez só.
+
+    Sem ela: SQLite no arquivo de DOCTOR_EXCEL_BANCO (padrão: data/). check_same_thread
+    =False porque o FastAPI pode abrir a conexão numa thread e usá-la em outra. É seguro
+    aqui: cada requisição tem a sua própria conexão.
     """
+    global _postgres_pronto
+    if url_do_postgres():
+        with conexao_postgres() as conexao:
+            if not _postgres_pronto:
+                criar_banco(conexao)
+                _postgres_pronto = True
+            yield conexao
+        return
+
     caminho = Path(os.environ.get("DOCTOR_EXCEL_BANCO", BANCO_PADRAO))
     caminho.parent.mkdir(parents=True, exist_ok=True)
     conexao = sqlite3.connect(caminho, check_same_thread=False)

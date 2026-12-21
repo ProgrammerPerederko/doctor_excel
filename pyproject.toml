@@ -10,6 +10,7 @@ dependencies = [
     # (ex.: "billion laughs", que trava o servidor). Ver issue #74.
     "defusedxml>=0.7",
     "argon2-cffi>=23.1",  # hash das senhas (Argon2id)
+    "psycopg[binary,pool]>=3.2",  # Postgres (Supabase) em produção
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",

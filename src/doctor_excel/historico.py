@@ -61,17 +61,18 @@ def registrar(conexao: sqlite3.Connection, usuario_id: int, resumo: Resumo) -> i
         cursor = conexao.execute(
             "INSERT INTO historico (usuario_id, criado_em, tipo, arquivo, linhas, problemas, "
             "area, indicadores, linhas_depois, total_alteracoes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (usuario_id, agora.isoformat(), resumo.tipo, arquivo,
              resumo.linhas, json.dumps(resumo.problemas), resumo.area,
              json.dumps(resumo.indicadores, ensure_ascii=False), resumo.linhas_depois,
              resumo.total_alteracoes))
+        (item_id,) = cursor.fetchone()
         # Passou do máximo: some o mais antigo.
         conexao.execute(
             "DELETE FROM historico WHERE usuario_id = ? AND id NOT IN ("
             "  SELECT id FROM historico WHERE usuario_id = ? ORDER BY id DESC LIMIT ?)",
             (usuario_id, usuario_id, MAXIMO_POR_CONTA))
-    return cursor.lastrowid
+    return item_id
 
 
 def _diagnostico_para_juntar(conexao: sqlite3.Connection, usuario_id: int, arquivo: str,

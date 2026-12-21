@@ -1,5 +1,4 @@
 """Histórico de cada conta (issue #91): só um resumo, e cada um só vê o seu."""
-import sqlite3
 from datetime import timedelta
 
 import pytest
@@ -7,15 +6,14 @@ import pytest
 from doctor_excel import historico
 from doctor_excel.contas import criar_conta
 from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, registrar
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, colunas
 
 SENHA = "cabo-flexivel-2,5mm"
 
 
 @pytest.fixture
-def conexao():
-    con = sqlite3.connect(":memory:")
-    criar_banco(con)
+def conexao(tmp_path):
+    con = banco_vazio(tmp_path)()
     yield con
     con.close()
 
@@ -82,9 +80,9 @@ def test_guarda_no_maximo_os_ultimos_itens(conexao, monkeypatch):
 
 def test_nao_guarda_o_conteudo_da_planilha(conexao):
     """Só o resumo: nenhuma coluna da tabela guarda linhas, valores ou nomes de colunas."""
-    colunas = {linha[1] for linha in conexao.execute("PRAGMA table_info(historico)")}
-    assert colunas == {"id", "usuario_id", "criado_em", "tipo", "arquivo", "linhas", "problemas",
-                       "area", "indicadores", "linhas_depois", "total_alteracoes"}
+    assert colunas(conexao, "historico") == {
+        "id", "usuario_id", "criado_em", "tipo", "arquivo", "linhas", "problemas",
+        "area", "indicadores", "linhas_depois", "total_alteracoes"}
 
 
 # ---------- tratamento substitui o diagnóstico da mesma planilha (#105) ----------

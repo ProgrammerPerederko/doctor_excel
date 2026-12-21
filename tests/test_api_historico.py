@@ -1,6 +1,5 @@
 """Rotas do histórico (issue #91)."""
 import re
-import sqlite3
 from io import BytesIO
 
 import pytest
@@ -9,7 +8,7 @@ from openpyxl import Workbook
 
 from doctor_excel import correio
 from doctor_excel.api import app, obter_conexao
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, dependencia
 
 SENHA = "cabo-flexivel-2,5mm"
 
@@ -23,19 +22,11 @@ def caixa(monkeypatch):
 
 @pytest.fixture
 def banco(tmp_path):
-    return tmp_path / "historico.sqlite"
+    return banco_vazio(tmp_path)
 
 
 def _cliente(banco) -> TestClient:
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        try:
-            yield con
-        finally:
-            con.close()
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     return TestClient(app)
 
 

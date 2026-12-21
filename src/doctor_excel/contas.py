@@ -20,6 +20,8 @@ from datetime import UTC, datetime, timedelta
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
+from doctor_excel.banco import ERROS_DE_INTEGRIDADE
+
 # Parâmetros mínimos recomendados pela OWASP para o Argon2id: 19 MiB de memória e
 # 2 passadas. Mais memória deixaria o ataque mais caro, mas cada login também
 # consome isso no servidor, então o valor é um equilíbrio.
@@ -103,12 +105,13 @@ def criar_conta(conexao: sqlite3.Connection, email: str, senha: str,
         with conexao:
             cursor = conexao.execute(
                 "INSERT INTO usuarios (email, senha_hash, criado_em, termos_versao, "
-                "termos_aceitos_em) VALUES (?, ?, ?, ?, ?)",
+                "termos_aceitos_em) VALUES (?, ?, ?, ?, ?) RETURNING id",
                 (email, _HASHER.hash(senha), agora, termos_versao,
                  agora if termos_versao else None))
-    except sqlite3.IntegrityError as erro:  # o UNIQUE do e-mail
+            (usuario_id,) = cursor.fetchone()
+    except ERROS_DE_INTEGRIDADE as erro:  # o UNIQUE do e-mail, no SQLite ou no Postgres
         raise ContaJaExiste("Já existe uma conta com esse e-mail.") from erro
-    return Usuario(cursor.lastrowid, email)
+    return Usuario(usuario_id, email)
 
 
 _COLUNAS_DO_USUARIO = "u.id, u.email, u.email_confirmado_em IS NOT NULL"

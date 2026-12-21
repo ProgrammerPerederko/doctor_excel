@@ -1,13 +1,12 @@
 """LGPD (issue #96): documentos, aceite, excluir a conta e baixar os dados."""
 import re
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
 
 from doctor_excel import correio
 from doctor_excel.api import TERMOS_VERSAO, app, obter_conexao
-from doctor_excel.persistencia import criar_banco
+from tests.apoio import banco_vazio, dependencia
 
 SENHA = "cabo-flexivel-2,5mm"
 
@@ -21,20 +20,12 @@ def caixa(monkeypatch):
 
 @pytest.fixture
 def banco(tmp_path):
-    return tmp_path / "lgpd.sqlite"
+    return banco_vazio(tmp_path)
 
 
 @pytest.fixture
 def cliente(banco, caixa):
-    def conexao_de_teste():
-        con = sqlite3.connect(banco, check_same_thread=False)
-        criar_banco(con)
-        try:
-            yield con
-        finally:
-            con.close()
-
-    app.dependency_overrides[obter_conexao] = conexao_de_teste
+    app.dependency_overrides[obter_conexao] = dependencia(banco)
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -104,7 +95,7 @@ def test_cadastro_exige_aceitar_os_termos(cliente, caixa, aceite):
 
 def test_aceite_fica_registrado_com_versao_e_data(cliente, banco):
     _cadastrar(cliente)
-    con = sqlite3.connect(banco)
+    con = banco()
     versao, data = con.execute("SELECT termos_versao, termos_aceitos_em FROM usuarios").fetchone()
     assert versao == TERMOS_VERSAO
     assert data
@@ -149,7 +140,7 @@ def test_excluir_conta_apaga_tudo(cliente, caixa, banco):
         resposta.headers["set-cookie"].lower()
     assert cliente.get("/sessao").status_code == 401
 
-    con = sqlite3.connect(banco)
+    con = banco()
     for tabela in ("usuarios", "sessoes", "confirmacoes_email", "historico"):
         assert con.execute(f"SELECT COUNT(*) FROM {tabela}").fetchone() == (0,), tabela
     con.close()
@@ -178,7 +169,7 @@ def test_excluir_conta_nao_apaga_a_de_outra_pessoa(cliente, banco):
     outro = TestClient(app)
     _cadastrar(outro, email="ana@exemplo.com")
     outro.request("DELETE", "/contas/eu", json={"senha": SENHA})
-    con = sqlite3.connect(banco)
+    con = banco()
     assert [e for (e,) in con.execute("SELECT email FROM usuarios")] == ["bia@exemplo.com"]
     con.close()
 
