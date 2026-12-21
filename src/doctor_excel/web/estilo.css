@@ -464,3 +464,13 @@ td:first-child { white-space: nowrap; }
 @media (forced-colors: active) {
   .dash-barra, .dash-coluna-barra, .dash-segmento { forced-color-adjust: none; border: 1px solid CanvasText; }
 }
+
+/* ---------- esqueci minha senha ---------- */
+#tela-esqueci, #tela-redefinir { align-items: center; }
+.titulo-cartao { margin: 0; font-size: 22px; line-height: 30px; }
+.entrada > .suave { margin: 0; }
+.esqueci { align-self: center; font-size: 13px; }
+.esqueci[hidden] { display: none; }
+.mensagem-sucesso { margin: 0; padding: var(--espaco-12) var(--espaco-16); border-radius: var(--raio-md);
+  background: var(--cor-primaria-suave); color: var(--cor-primaria); font-size: 14px; line-height: 20px; }
+.mensagem-sucesso[hidden] { display: none; }

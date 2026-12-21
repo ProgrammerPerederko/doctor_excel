@@ -236,3 +236,8 @@ def test_tela_de_esqueci_minha_senha(cliente):
     js = cliente.get("/app.js").text
     assert '"/senha/esqueci"' in js and '"/senha/redefinir"' in js
     assert "#redefinir=" in js or "redefinir=" in js
+
+
+def test_link_de_redefinicao_funciona_com_o_site_ja_aberto(cliente):
+    """Colar o link numa aba já aberta só muda o '#': sem recarregar a página."""
+    assert 'addEventListener("hashchange"' in cliente.get("/app.js").text

@@ -593,6 +593,11 @@ function escolheuSemConta() {
 }
 
 async function verificarSessao() {
+  if (lerLinkDeRedefinicao()) {
+    contaAtual = null;
+    abrirTelaDeRedefinir();
+    return;
+  }
   const voltaDoLink = lerVoltaDoLink();
   try {
     const conta = await pedirJson("GET", "/sessao");
@@ -620,6 +625,7 @@ function trocarModo(modo) {
   $("#entrada-senha").autocomplete = criando ? "new-password" : "current-password";
   $("#entrada-dica").hidden = !criando;
   $("#entrada-aceite-caixa").hidden = !criando;
+  $("[data-acao='esqueci-senha']").hidden = criando;
   $("#entrada-enviar").textContent = criando ? "Criar conta" : "Entrar";
   mostrarErroDeEntrada(null);
 }
@@ -694,11 +700,87 @@ async function sair() {
 }
 
 function alternarSenhaVisivel(botao) {
-  const campo = $("#entrada-senha");
+  const campo = document.getElementById(botao.dataset.campo || "entrada-senha");
   const mostrando = campo.type === "text";
   campo.type = mostrando ? "password" : "text";
   botao.textContent = mostrando ? "Mostrar" : "Ocultar";
   botao.setAttribute("aria-pressed", String(!mostrando));
+}
+
+// ---------- esqueci minha senha ----------
+// O token do link vem depois do "#" (/#redefinir=...): essa parte do endereço nunca é
+// enviada ao servidor, então não aparece em nenhum log. Ele fica só numa variável.
+let tokenDeRedefinicao = null;
+
+function lerLinkDeRedefinicao() {
+  const achado = window.location.hash.match(/^#redefinir=([\w-]+)$/);
+  if (!achado) return false;
+  tokenDeRedefinicao = achado[1];
+  history.replaceState(null, "", "/"); // tira o token do endereço (e do histórico)
+  return true;
+}
+
+function abrirTelaDeRedefinir() {
+  historicoDeTelas.length = 0;
+  exibir("tela-redefinir");
+  definirConta(contaAtual);
+  $("#redefinir-erro").hidden = true;
+  $("#redefinir-senha").focus();
+}
+
+function abrirEsqueci() {
+  $("#form-esqueci").reset();
+  $("#esqueci-email").value = $("#entrada-email").value.trim();
+  $("#esqueci-erro").hidden = true;
+  $("#esqueci-resultado").hidden = true;
+  mostrar("tela-esqueci");
+  $("#esqueci-email").focus();
+}
+
+async function pedirLinkDeRedefinicao() {
+  const email = $("#esqueci-email").value.trim();
+  const erro = $("#esqueci-erro");
+  const resultado = $("#esqueci-resultado");
+  erro.hidden = true;
+  resultado.hidden = true;
+  if (!email || !$("#esqueci-email").checkValidity()) {
+    erro.textContent = "Digite um e-mail válido.";
+    erro.hidden = false;
+    return;
+  }
+  try {
+    const dados = await pedirJson("POST", "/senha/esqueci", { email });
+    resultado.textContent = `${dados.detail} Confira também a caixa de spam.`;
+    resultado.hidden = false;
+  } catch (falha) {
+    erro.textContent = mensagemDeErro(falha);
+    erro.hidden = false;
+  }
+}
+
+async function salvarSenhaNova() {
+  const senha = $("#redefinir-senha").value;
+  const erro = $("#redefinir-erro");
+  erro.hidden = true;
+  if (senha.length < 8) {
+    erro.textContent = "A senha precisa ter pelo menos 8 caracteres.";
+    erro.hidden = false;
+    return;
+  }
+  try {
+    const conta = await pedirJson("POST", "/senha/redefinir", { token: tokenDeRedefinicao, senha });
+    tokenDeRedefinicao = null;
+    $("#form-redefinir").reset();
+    lembrarSemConta(false);
+    historicoDeTelas.length = 0;
+    exibir("tela-envio");
+    definirConta(conta);
+    avisar("Senha alterada. Por segurança, todas as outras sessões da conta foram encerradas.",
+      { sucesso: true });
+  } catch (falha) {
+    erro.textContent = mensagemDeErro(falha);
+    erro.hidden = false;
+  }
 }
 
 // ---------- minha conta (LGPD) ----------
@@ -1145,14 +1227,22 @@ function iniciar() {
     const botaoApagarTudo = e.target.closest("[data-acao='apagar-historico']");
     if (botaoApagarTudo) apagarHistorico(botaoApagarTudo);
     if (e.target.closest("[data-acao='ir-conta']")) abrirConta();
+    if (e.target.closest("[data-acao='esqueci-senha']")) abrirEsqueci();
     const botaoDados = e.target.closest("[data-acao='baixar-dados']");
     if (botaoDados) baixarMeusDados(botaoDados);
     const botaoSenha = e.target.closest("[data-acao='mostrar-senha']");
     if (botaoSenha) alternarSenhaVisivel(botaoSenha);
   });
   window.addEventListener("scroll", esconderDica, { passive: true });
+  // Com o site já aberto, colar o link do e-mail só muda o "#": a página não recarrega.
+  window.addEventListener("hashchange", () => {
+    if (lerLinkDeRedefinicao()) abrirTelaDeRedefinir();
+    else if (window.location.hash === "#historico") abrirHistorico();
+  });
   $("#form-entrada").addEventListener("submit", (e) => { e.preventDefault(); entrar(); });
   $("#form-excluir").addEventListener("submit", (e) => { e.preventDefault(); excluirMinhaConta(); });
+  $("#form-esqueci").addEventListener("submit", (e) => { e.preventDefault(); pedirLinkDeRedefinicao(); });
+  $("#form-redefinir").addEventListener("submit", (e) => { e.preventDefault(); salvarSenhaNova(); });
   $("#form-tratamento").addEventListener("submit", (e) => { e.preventDefault(); tratar(); });
 }
 

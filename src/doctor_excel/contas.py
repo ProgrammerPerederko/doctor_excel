@@ -37,6 +37,8 @@ DURACAO_DO_LINK = timedelta(hours=24)
 # Quem não confirma o e-mail nesse prazo tem a conta apagada: não guardamos o e-mail de
 # quem nunca usou o site (e nem o de quem foi cadastrado por outra pessoa).
 PRAZO_PARA_CONFIRMAR = timedelta(days=7)
+# O link de "esqueci minha senha" dá acesso à conta: vale pouco tempo.
+DURACAO_DA_REDEFINICAO = timedelta(minutes=30)
 # Cada parte do domínio é um bloco sem ponto, separado por pontos. Sem ambiguidade, o
 # tempo é linear: a versão antiga ([^@\s]+\.[^@\s]+) podia levar tempo polinomial com
 # entradas maliciosas (ReDoS, apontado pelo CodeQL).
@@ -251,3 +253,53 @@ def dados_da_conta(conexao: sqlite3.Connection, usuario_id: int) -> dict:
                   "termos_versao": versao, "termos_aceitos_em": aceito_em},
         "sessoes": [{"criada_em": c, "expira_em": e} for c, e in sessoes],
     }
+
+
+# ---------- esqueci minha senha ----------
+
+def criar_link_de_redefinicao(conexao: sqlite3.Connection,
+                              email: str) -> tuple[Usuario, str] | None:
+    """Cria o token do link de redefinição. Sem conta com esse e-mail, devolve None
+    (quem chama NÃO deve contar isso para quem pediu). Pedir outro invalida o anterior."""
+    linha = conexao.execute(
+        f"SELECT {_COLUNAS_DO_USUARIO} FROM usuarios u WHERE u.email = ?",
+        (normalizar_email(email),)).fetchone()
+    usuario = _usuario(linha)
+    if usuario is None:
+        return None
+    token = secrets.token_urlsafe(32)
+    with conexao:
+        conexao.execute("DELETE FROM redefinicoes_senha WHERE usuario_id = ? OR expira_em < ?",
+                        (usuario.id, _agora().isoformat()))
+        conexao.execute(
+            "INSERT INTO redefinicoes_senha (token_hash, usuario_id, expira_em) VALUES (?, ?, ?)",
+            (_hash_do_token(token), usuario.id,
+             (_agora() + DURACAO_DA_REDEFINICAO).isoformat()))
+    return usuario, token
+
+
+def redefinir_senha(conexao: sqlite3.Connection, token: str, nova_senha: str) -> Usuario | None:
+    """Troca a senha do dono do link. None se o link for inválido, já usado ou vencido.
+
+    A senha nova é conferida ANTES de gastar o link (uma senha fraca não queima o link).
+    Ao trocar: todas as sessões abertas são encerradas (quem tinha roubado uma sai) e o
+    e-mail fica confirmado (o link chegou na caixa de entrada da pessoa)."""
+    if not token or len(token) > 100:
+        return None
+    agora = _agora().isoformat()
+    linha = conexao.execute(
+        f"SELECT {_COLUNAS_DO_USUARIO} FROM redefinicoes_senha r "
+        "JOIN usuarios u ON u.id = r.usuario_id WHERE r.token_hash = ? AND r.expira_em > ?",
+        (_hash_do_token(token), agora)).fetchone()
+    usuario = _usuario(linha)
+    if usuario is None:
+        return None
+    _validar(usuario.email, nova_senha)
+    with conexao:
+        conexao.execute("DELETE FROM redefinicoes_senha WHERE usuario_id = ?", (usuario.id,))
+        conexao.execute("DELETE FROM sessoes WHERE usuario_id = ?", (usuario.id,))
+        conexao.execute(
+            "UPDATE usuarios SET senha_hash = ?, "
+            "email_confirmado_em = COALESCE(email_confirmado_em, ?) WHERE id = ?",
+            (_HASHER.hash(nova_senha), agora, usuario.id))
+    return Usuario(usuario.id, usuario.email, True)
