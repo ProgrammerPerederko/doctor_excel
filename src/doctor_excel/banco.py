@@ -96,6 +96,52 @@ class ConexaoPostgres:
         """Quem devolve a conexão ao pool é o pool; aqui não há nada a fechar."""
 
 
+class BancoInacessivel(RuntimeError):
+    """O site não conseguiu conectar ao Postgres ao ligar."""
+
+
+# Cada erro comum do Postgres/Supabase, com o que fazer. A ordem importa: o bloqueio do
+# Supabase vem junto com "authentication failures".
+_EXPLICACOES = (
+    ("ECIRCUITBREAKER",
+     "O Supabase bloqueou as conexões por um tempo, depois de várias senhas erradas. "
+     "Corrija a senha na DOCTOR_EXCEL_DATABASE_URL e espere uns 15 minutos."),
+    ("password authentication failed",
+     "A senha do banco na DOCTOR_EXCEL_DATABASE_URL está errada. Confira se ela está entre "
+     "o ':' e o '@', sem colchetes nem espaços. Se tiver @ # / : ? %, gere outra só com "
+     "letras e números (Supabase: Project Settings > Database > Reset database password)."),
+    ("could not translate host name",
+     "O endereço do banco na DOCTOR_EXCEL_DATABASE_URL não existe. Copie de novo a URI do "
+     "Session pooler (Supabase: Connect)."),
+    ("connection refused",
+     "O servidor do banco recusou a conexão. Confira o endereço e a porta na "
+     "DOCTOR_EXCEL_DATABASE_URL (no Supabase, Session pooler usa a porta 5432)."),
+    ("timeout",
+     "Não foi possível alcançar o banco. Confira a internet e se a rede não bloqueia a "
+     "porta 5432."),
+)
+
+
+def _explicar(mensagem: str) -> str:
+    for trecho, explicacao in _EXPLICACOES:
+        if trecho.lower() in mensagem.lower():
+            return explicacao
+    # Erro desconhecido: mostra a primeira linha, sem nenhuma URL (que teria a senha).
+    primeira = re.sub(r"postgres(?:ql)?://\S+", "<url do banco>", mensagem.strip().splitlines()[0])
+    return f"Não foi possível conectar ao banco: {primeira}"
+
+
+def verificar_postgres(url: str) -> None:
+    """Tenta conectar UMA vez. Se falhar, levanta BancoInacessivel com a explicação.
+
+    Sem isso, o pool tentaria reconectar sem parar com a senha errada: o Supabase bloqueia
+    as conexões (ECIRCUITBREAKER) e cada página dá erro 500 depois de 30 segundos."""
+    try:
+        psycopg.connect(url, connect_timeout=10, autocommit=True).close()
+    except psycopg.OperationalError as erro:
+        raise BancoInacessivel(_explicar(str(erro))) from None
+
+
 _pool: ConnectionPool | None = None
 
 
