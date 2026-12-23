@@ -247,3 +247,11 @@ def test_opcao_de_padronizar_variacoes(cliente):
     html = _html(cliente)
     assert re.search(r'<input type="checkbox" name="padronizar_variacoes" checked>', html)
     assert "variacao_de_escrita" in cliente.get("/app.js").text
+
+
+def test_tela_avisa_das_linhas_fora_dos_indicadores(cliente):
+    """O resultado diz quantas linhas impossíveis ficaram fora das contas."""
+    assert 'id="res-aviso-impossiveis"' in cliente.get("/").text
+    js = cliente.get("/app.js").text
+    assert "linhas_fora_dos_indicadores" in js
+    assert 'datas_fora_de_ordem: "' in js and 'negativo_impossivel: "' in js

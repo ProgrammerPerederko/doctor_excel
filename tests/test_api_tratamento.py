@@ -183,3 +183,17 @@ def test_cada_conexao_apaga_o_que_passou_do_prazo(cliente, banco):
 def test_site_informa_o_prazo_de_retencao(cliente):
     assert cliente.get("/privacidade").json() == {"retencao_dias": 7}
     assert 'id="aviso-retencao"' in cliente.get("/").text
+
+
+def test_resposta_conta_as_linhas_fora_dos_indicadores(cliente):
+    import io
+
+    from openpyxl import Workbook
+    planilha = Workbook()
+    for linha in (["Pedido", "Data do Pedido", "Data de Entrega"],
+                  ["P1", "10/01/2026", "01/01/2026"], ["P2", "10/01/2026", "14/01/2026"]):
+        planilha.active.append(linha)
+    arquivo = io.BytesIO()
+    planilha.save(arquivo)
+    corpo = cliente.post("/tratamento", files={"arquivo": ("e.xlsx", arquivo.getvalue())}).json()
+    assert corpo["linhas_fora_dos_indicadores"] == 1
