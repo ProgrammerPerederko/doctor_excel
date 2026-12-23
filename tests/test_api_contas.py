@@ -30,9 +30,11 @@ def entrar(cliente, email="ana@exemplo.com", senha=SENHA, **extra):
     return cliente.post("/sessao", json={"email": email, "senha": senha}, **extra)
 
 
-def test_cadastro_ja_entra_e_o_cookie_e_protegido(cliente):
-    resposta = cadastrar(cliente)
-    assert resposta.status_code == 201
+def test_cadastro_nao_entra_e_o_cookie_do_login_e_protegido(cliente):
+    """O cadastro não entra na conta (o cookie diria que o e-mail era novo); o login entra."""
+    cadastro = cadastrar(cliente)
+    assert cadastro.status_code == 202 and "set-cookie" not in cadastro.headers
+    resposta = entrar(cliente)
     assert resposta.json() == {"email": "ana@exemplo.com", "confirmado": False}
     cookie = resposta.headers["set-cookie"].lower()
     assert "httponly" in cookie       # o JavaScript não lê: um XSS não rouba a sessão
@@ -45,7 +47,8 @@ def test_cookie_e_secure_em_https(banco):
     app.dependency_overrides[obter_conexao] = dependencia(banco)
     try:
         seguro = TestClient(app, base_url="https://testserver")
-        assert "secure" in cadastrar(seguro).headers["set-cookie"].lower()
+        cadastrar(seguro)
+        assert "secure" in entrar(seguro).headers["set-cookie"].lower()
     finally:
         app.dependency_overrides.clear()
 
@@ -57,7 +60,8 @@ def test_resposta_nunca_traz_a_senha_nem_o_hash(cliente):
 
 def test_cadastro_repetido_e_dados_invalidos(cliente):
     cadastrar(cliente)
-    assert cadastrar(cliente, email="ANA@exemplo.com").status_code == 409
+    # e-mail repetido: a mesma resposta de um cadastro novo (não revela quem tem conta)
+    assert cadastrar(cliente, email="ANA@exemplo.com").status_code == 202
     resposta = cadastrar(cliente, email="bia@exemplo.com", senha="12345678")
     assert resposta.status_code == 422
     assert "comum" in resposta.json()["detail"]
@@ -118,7 +122,7 @@ def test_envio_vindo_de_outro_site_e_recusado(cliente, cabecalhos):
 def test_envio_do_proprio_site_passa(cliente):
     resposta = cadastrar(cliente, headers={"origin": "http://testserver",
                                            "sec-fetch-site": "same-origin"})
-    assert resposta.status_code == 201
+    assert resposta.status_code == 202
 
 
 def test_site_continua_funcionando_sem_conta(cliente):

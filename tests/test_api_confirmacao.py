@@ -28,7 +28,11 @@ def cliente(tmp_path, caixa):
 
 
 def cadastrar(cliente, email="ana@exemplo.com"):
-    return cliente.post("/contas", json={"email": email, "senha": SENHA, "aceite_termos": True})
+    """Cria a conta e entra nela (o cadastro em si não entra mais na conta)."""
+    resposta = cliente.post("/contas", json={"email": email, "senha": SENHA,
+                                             "aceite_termos": True})
+    cliente.post("/sessao", json={"email": email, "senha": SENHA})
+    return resposta
 
 
 def _token(mensagem) -> str:
@@ -37,7 +41,7 @@ def _token(mensagem) -> str:
 
 def test_cadastro_manda_o_link_e_comeca_sem_confirmar(cliente, caixa):
     resposta = cadastrar(cliente)
-    assert resposta.json() == {"email": "ana@exemplo.com", "confirmado": False}
+    assert resposta.status_code == 202
     (mensagem,) = caixa
     assert mensagem.para == "ana@exemplo.com"
     assert "/confirmar-email?token=" in mensagem.texto

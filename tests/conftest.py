@@ -51,6 +51,7 @@ def _zerar_limite_de_envios():
     """Todos os testes enviam do mesmo "IP de teste". Sem zerar a contagem antes de
     cada teste, os envios de um teste estourariam o limite (#77) dos seguintes."""
     from doctor_excel.api import (
+        envios_de_email,
         limitador,
         pedidos_de_redefinicao,
         reenvios_de_confirmacao,
@@ -60,6 +61,7 @@ def _zerar_limite_de_envios():
     limitador.zerar()
     tentativas_de_login.zerar()
     reenvios_de_confirmacao.zerar()
+    envios_de_email.zerar()
     pedidos_de_redefinicao.zerar()
 
 
