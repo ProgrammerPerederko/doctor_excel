@@ -243,6 +243,7 @@ class TratamentoSaida(BaseModel):
     area: AreaSaida | None
     indicadores: list[IndicadorSaida]
     sugestoes: list[SugestaoSaida]
+    linhas_fora_dos_indicadores: int  # linhas com dados impossíveis, fora das contas
     total_alteracoes: int
     resumo_alteracoes: list[MotivoSaida]
     alteracoes: list[AlteracaoSaida]
@@ -1075,6 +1076,7 @@ def _montar_tratamento(conexao: sqlite3.Connection, conteudo: bytes, nome: str,
         ) for i in relatorio.indicadores],
         sugestoes=[SugestaoSaida(nome=s.nome, o_que_mede=s.o_que_mede, faltam=list(s.faltam))
                    for s in relatorio.sugestoes],
+        linhas_fora_dos_indicadores=relatorio.linhas_fora_dos_indicadores,
         total_alteracoes=len(alteracoes),
         resumo_alteracoes=[MotivoSaida(motivo=m, quantidade=n)
                            for m, n in Counter(a.motivo for a in alteracoes).most_common()],

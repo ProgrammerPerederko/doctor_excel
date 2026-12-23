@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from doctor_excel.areas import Area, AreaIdentificada, identificar_area
+from doctor_excel.coerencia import linhas_fora_dos_indicadores
 from doctor_excel.ingestao import COLUNA_LINHA_ORIGEM
 from doctor_excel.papeis import Papel, reconhecer_papeis
 from doctor_excel.tratamento import ResultadoTratamento, TipoColuna
@@ -68,13 +69,18 @@ class Relatorio:
     papeis: dict[str, Papel]
     indicadores: list[Indicador] = field(default_factory=list)
     sugestoes: list[Sugestao] = field(default_factory=list)
+    linhas_fora_dos_indicadores: int = 0  # datas fora de ordem, negativos impossíveis
 
 
 class Contexto:
     """Os dados tratados mais o que já se sabe sobre cada coluna."""
 
     def __init__(self, resultado: ResultadoTratamento):
-        self.dados = resultado.dados.drop(columns=COLUNA_LINHA_ORIGEM)
+        dados = resultado.dados.drop(columns=COLUNA_LINHA_ORIGEM)
+        # Linhas com dados impossíveis (ver coerencia.py) ficam fora de todas as contas.
+        fora = linhas_fora_dos_indicadores(dados, resultado.tipos)
+        self.ignoradas = int(fora.sum())
+        self.dados = dados[~fora]
         self.tipos = resultado.tipos
         self.papeis = reconhecer_papeis(resultado.tipos)
 
@@ -132,7 +138,7 @@ def _agrupar(contexto: Contexto, chave: pd.Series, numero: str | None) -> pd.Ser
 def kpis_gerais(contexto: Contexto) -> list[Indicador]:
     indicadores = [Indicador(
         "Registros", GERAL, len(contexto.dados), "registros",
-        "Quantas linhas de dados a planilha tem depois do tratamento.",
+        "Quantas linhas de dados entram nos indicadores, depois do tratamento.",
         "contagem de linhas", ())]
 
     numero = contexto.numero_principal()
@@ -901,6 +907,7 @@ def gerar_relatorio(resultado: ResultadoTratamento) -> Relatorio:
         papeis=contexto.papeis,
         indicadores=_sem_repeticao(gerais, da_area),
         sugestoes=sugestoes_da_area(contexto, area, da_area),
+        linhas_fora_dos_indicadores=contexto.ignoradas,
     )
 
 

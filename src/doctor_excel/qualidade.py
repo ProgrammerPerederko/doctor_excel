@@ -613,6 +613,10 @@ _ORDEM = {Gravidade.ALTA: 0, Gravidade.MEDIA: 1, Gravidade.BAIXA: 2}
 def diagnosticar(dados: pd.DataFrame,
                  verificacoes: list[Verificacao] | None = None) -> list[Problema]:
     """Roda as verificações e devolve os problemas, do mais grave para o mais leve."""
-    verificacoes = VERIFICACOES if verificacoes is None else verificacoes
+    if verificacoes is None:
+        # Importada aqui dentro: a coerência usa os papéis das colunas, que dependem
+        # deste módulo (importar no topo seria uma importação circular).
+        from doctor_excel.coerencia import VERIFICACOES_DE_COERENCIA
+        verificacoes = VERIFICACOES + VERIFICACOES_DE_COERENCIA
     problemas = [p for v in verificacoes for p in v.verificar(dados)]
     return sorted(problemas, key=lambda p: _ORDEM[p.gravidade])

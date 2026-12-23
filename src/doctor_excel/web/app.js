@@ -37,6 +37,8 @@ const TITULOS = {
   variacao_de_escrita: "Mesmo valor escrito de jeitos diferentes",
   data_em_formato_diferente: "Data em formato diferente",
   valor_nao_data: "Texto numa coluna de datas",
+  datas_fora_de_ordem: "Datas em ordem impossível",
+  negativo_impossivel: "Número negativo onde não pode",
   outlier: "Valor muito fora do padrão",
 };
 
@@ -347,6 +349,12 @@ function mostrarResultado(dados) {
   $("#res-meta").textContent = partes.join(" · ");
 
   desenharArea(dados.area);
+  const fora = dados.linhas_fora_dos_indicadores || 0;
+  const aviso = $("#res-aviso-impossiveis");
+  aviso.hidden = fora === 0;
+  aviso.textContent = fora === 1
+    ? "1 linha com dados impossíveis (como uma entrega antes do pedido) ficou fora dos indicadores. Ela aparece no diagnóstico."
+    : `${fora} linhas com dados impossíveis (como uma entrega antes do pedido) ficaram fora dos indicadores. Elas aparecem no diagnóstico.`;
   desenharKpis(dados.indicadores);
   desenharSugestoes(dados.sugestoes);
   desenharAlteracoes(dados);
