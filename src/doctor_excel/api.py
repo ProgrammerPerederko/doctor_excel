@@ -57,6 +57,7 @@ from doctor_excel.contas import (
     apagar_contas_nao_confirmadas,
     apagar_sessoes_expiradas,
     autenticar,
+    buscar_usuario,
     confirmar_email,
     criar_conta,
     criar_link_de_confirmacao,
@@ -68,6 +69,7 @@ from doctor_excel.contas import (
     normalizar_email,
     redefinir_senha,
     usuario_da_sessao,
+    validar_cadastro,
 )
 from doctor_excel.exportacao import exportar_csv, exportar_excel
 from doctor_excel.historico import Resumo, apagar_item, apagar_tudo, listar, registrar
@@ -650,6 +652,36 @@ class ContaSaida(BaseModel):
 URL_PUBLICA = os.environ.get("DOCTOR_EXCEL_URL_PUBLICA", "http://127.0.0.1:8000").rstrip("/")
 # Reenviar o link: no máximo 3 por hora para cada conta (não vira fábrica de spam).
 reenvios_de_confirmacao = LimitadorDeEnvios(maximo=3, janela=60 * 60)
+# As rotas que mandam e-mail para um endereço digitado (cadastro, esqueci a senha,
+# reenvio): no máximo 10 por hora para cada IP. Sem isso, um computador só dispararia
+# até 1.200 e-mails por hora pelo limite geral, e esgotaria a cota do Gmail do projeto:
+# aí a confirmação e o "esqueci minha senha" parariam para todo mundo.
+envios_de_email = LimitadorDeEnvios(maximo=10, janela=60 * 60)
+
+
+def _limitar_envio_de_email(request: Request) -> None:
+    ip = request.client.host if request.client else "desconhecido"
+    if segundos := envios_de_email.esperar(ip):
+        raise HTTPException(status_code=429, headers={"Retry-After": str(segundos)},
+                            detail="Muitos pedidos de e-mail seguidos. Tente de novo mais tarde.")
+
+
+def _em_segundo_plano(tarefa, *argumentos) -> None:
+    """Roda depois da resposta, com uma conexão própria (a da requisição já foi fechada).
+
+    Serve para o que não pode atrasar a resposta nem mudar o tempo dela: criar a conta e
+    os links, e mandar os e-mails. Assim o tempo de resposta não diz se a conta existe, e
+    uma falha no e-mail não vira erro na tela de ninguém. A falha fica no log, sem o texto
+    do e-mail (que tem links de uso único)."""
+    abrir = app.dependency_overrides.get(obter_conexao, obter_conexao)
+    gerador = abrir()
+    conexao = next(gerador)
+    try:
+        tarefa(conexao, *argumentos)
+    except Exception:
+        logger.exception("Falha na tarefa em segundo plano %s", tarefa.__name__)
+    finally:
+        gerador.close()
 
 
 def _mandar_link_de_confirmacao(conexao: sqlite3.Connection, usuario: Usuario) -> None:
@@ -659,8 +691,8 @@ def _mandar_link_de_confirmacao(conexao: sqlite3.Connection, usuario: Usuario) -
         assunto="Confirme seu e-mail no Doctor Excel",
         texto=(
             "Olá!\n\n"
-            "Para confirmar o e-mail da sua conta no Doctor Excel, abra o link abaixo. "
-            "Ele vale por 24 horas e só pode ser usado uma vez:\n\n"
+            "Para ativar a sua conta no Doctor Excel, abra o link abaixo: você já entra "
+            "na conta. Ele vale por 24 horas e só pode ser usado uma vez:\n\n"
             f"{link}\n\n"
             "Se não foi você quem criou a conta, ignore este e-mail: sem a confirmação, "
             "a conta e o e-mail são apagados em 7 dias.\n"
@@ -680,28 +712,69 @@ def _gravar_sessao(resposta: Response, request: Request, token: str) -> None:
 
 # As rotas de conta são "def", e não "async def": o FastAPI já as roda numa thread,
 # então o Argon2 (lento de propósito) não trava o servidor. Ver a issue #75.
-@app.post("/contas", status_code=201, response_model=ContaSaida)
-def cadastrar(dados: CadastroEntrada, request: Request, response: Response,
-              conexao: Conexao) -> ContaSaida:
+RESPOSTA_DO_CADASTRO = {"detail": "Mandamos um e-mail para esse endereço. Abra o link para "
+                                  "ativar a conta e entrar. Se ele já tinha conta, o e-mail "
+                                  "explica como entrar."}
+
+
+@app.post("/contas", status_code=202)
+def cadastrar(dados: CadastroEntrada, request: Request,
+              tarefas: BackgroundTasks) -> dict[str, str]:
+    """A resposta é SEMPRE a mesma, com ou sem conta, e ninguém entra na conta aqui: se
+    entrasse, o cookie diria que o e-mail era novo. A conta é criada depois da resposta,
+    e quem entra é quem abre o link do e-mail (ver abrir_link_de_confirmacao)."""
     if not dados.aceite_termos:
         raise HTTPException(status_code=422, detail="Para criar a conta, aceite os Termos de uso "
                                                     "e a Política de privacidade.")
     try:
-        usuario = criar_conta(conexao, dados.email, dados.senha, TERMOS_VERSAO)
-    except ContaJaExiste as erro:
-        raise HTTPException(status_code=409, detail=str(erro)) from erro
+        email = validar_cadastro(dados.email, dados.senha)  # não olha o banco
     except ErroDeConta as erro:
         raise HTTPException(status_code=422, detail=str(erro)) from erro
-    _gravar_sessao(response, request, criar_sessao(conexao, usuario))
+    _limitar_envio_de_email(request)
+    tarefas.add_task(_em_segundo_plano, _concluir_cadastro, email, dados.senha, TERMOS_VERSAO)
+    return RESPOSTA_DO_CADASTRO
+
+
+def _concluir_cadastro(conexao: sqlite3.Connection, email: str, senha: str, versao: str) -> None:
+    try:
+        usuario = criar_conta(conexao, email, senha, versao)
+    except ContaJaExiste:
+        existente = buscar_usuario(conexao, email)
+        if existente is None:  # apagada entre um passo e outro: nada a fazer
+            return
+        if not existente.confirmado:
+            if reenvios_de_confirmacao.esperar(str(existente.id)) == 0:
+                _mandar_link_de_confirmacao(conexao, existente)
+            return
+        _enviar(correio.Mensagem(
+            para=existente.email,
+            assunto="Tentaram criar uma conta com o seu e-mail no Doctor Excel",
+            texto=(
+                "Olá!\n\n"
+                "Alguém tentou criar uma conta no Doctor Excel com o seu e-mail, que já tem "
+                "conta. Nada mudou: a sua senha continua a mesma.\n\n"
+                f"Se foi você, entre em {URL_PUBLICA} com a sua senha. Se não lembra dela, "
+                "use \"Esqueci minha senha\" na tela de entrada.\n\n"
+                "Se não foi você, pode ignorar este e-mail.\n"
+            ),
+        ))
+        return
     _mandar_link_de_confirmacao(conexao, usuario)
-    return ContaSaida.de(usuario)
 
 
 @app.get("/confirmar-email")
-def abrir_link_de_confirmacao(conexao: Conexao, token: str = "") -> RedirectResponse:
-    """O link do e-mail. Volta para o site, que mostra se deu certo."""
-    resultado = "ok" if confirmar_email(conexao, token) else "invalida"
-    return RedirectResponse(f"/?confirmacao={resultado}", status_code=303)
+def abrir_link_de_confirmacao(request: Request, conexao: Conexao,
+                              token: str = "") -> RedirectResponse:
+    """O link do e-mail. Ativa a conta, entra nela e volta para o site.
+
+    Só entra se ninguém estiver logado neste navegador: senão, um atacante mandaria o
+    link da conta DELE e a vítima passaria a usar a conta do atacante (login CSRF)."""
+    usuario = confirmar_email(conexao, token)
+    resposta = RedirectResponse(f"/?confirmacao={'ok' if usuario else 'invalida'}",
+                                status_code=303)
+    if usuario and usuario_da_sessao(conexao, request.cookies.get(COOKIE_DA_SESSAO)) is None:
+        _gravar_sessao(resposta, request, criar_sessao(conexao, usuario))
+    return resposta
 
 
 @app.post("/contas/confirmacao", status_code=204)
@@ -713,7 +786,13 @@ def reenviar_link(request: Request, conexao: Conexao) -> Response:
         raise HTTPException(status_code=429, headers={"Retry-After": str(segundos)},
                             detail="Você já pediu vários links. Confira a caixa de spam ou "
                                    "tente de novo mais tarde.")
-    _mandar_link_de_confirmacao(conexao, usuario)
+    _limitar_envio_de_email(request)
+    try:
+        _mandar_link_de_confirmacao(conexao, usuario)
+    except Exception as erro:  # SMTP fora do ar, senha revogada, cota esgotada...
+        logger.exception("Falha ao reenviar o link de confirmação")
+        raise HTTPException(status_code=503, detail="Não conseguimos mandar o e-mail agora. "
+                                                    "Tente de novo em alguns minutos.") from erro
     return Response(status_code=204)
 
 
@@ -780,28 +859,36 @@ def _enviar(mensagem: correio.Mensagem) -> None:
 
 
 @app.post("/senha/esqueci", status_code=202)
-def esqueci_a_senha(dados: EsqueciEntrada, conexao: Conexao,
+def esqueci_a_senha(dados: EsqueciEntrada, request: Request,
                     tarefas: BackgroundTasks) -> dict[str, str]:
-    """A resposta é SEMPRE a mesma, com ou sem conta, dentro ou fora do limite: senão,
-    o formulário diria quem tem conta no site. O e-mail sai depois da resposta (em
-    segundo plano), para o tempo de resposta também não denunciar."""
-    email = normalizar_email(dados.email)
-    if pedidos_de_redefinicao.esperar(email) == 0:
-        criado = criar_link_de_redefinicao(conexao, email)
-        if criado:
-            usuario, token = criado
-            tarefas.add_task(_enviar, correio.Mensagem(
-                para=usuario.email,
-                assunto="Crie uma senha nova no Doctor Excel",
-                texto=(
-                    "Olá!\n\n"
-                    "Recebemos um pedido para criar uma senha nova na sua conta do Doctor Excel. "
-                    "Abra o link abaixo. Ele vale por 30 minutos e só pode ser usado uma vez:"
-                    f"\n\n{URL_PUBLICA}/#redefinir={token}\n\n"
-                    "Se não foi você que pediu, ignore este e-mail: a sua senha continua a mesma.\n"
-                ),
-            ))
+    """A resposta é SEMPRE a mesma, com ou sem conta, dentro ou fora do limite por e-mail:
+    senão, o formulário diria quem tem conta no site. Nada toca o banco antes da resposta:
+    o link é criado e mandado depois, em segundo plano, para o tempo de resposta também
+    não denunciar."""
+    _limitar_envio_de_email(request)  # por IP: não depende de a conta existir
+    tarefas.add_task(_em_segundo_plano, _mandar_link_de_redefinicao,
+                     normalizar_email(dados.email))
     return RESPOSTA_DO_ESQUECI
+
+
+def _mandar_link_de_redefinicao(conexao: sqlite3.Connection, email: str) -> None:
+    if pedidos_de_redefinicao.esperar(email):
+        return
+    criado = criar_link_de_redefinicao(conexao, email)
+    if not criado:
+        return
+    usuario, token = criado
+    _enviar(correio.Mensagem(
+        para=usuario.email,
+        assunto="Crie uma senha nova no Doctor Excel",
+        texto=(
+            "Olá!\n\n"
+            "Recebemos um pedido para criar uma senha nova na sua conta do Doctor Excel. "
+            "Abra o link abaixo. Ele vale por 30 minutos e só pode ser usado uma vez:"
+            f"\n\n{URL_PUBLICA}/#redefinir={token}\n\n"
+            "Se não foi você que pediu, ignore este e-mail: a sua senha continua a mesma.\n"
+        ),
+    ))
 
 
 @app.post("/senha/redefinir", response_model=ContaSaida)

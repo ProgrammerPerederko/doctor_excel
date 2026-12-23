@@ -66,6 +66,7 @@ def test_sem_conta_nao_tem_historico(cliente):
 def test_sem_confirmar_nao_guarda(cliente):
     cliente.post("/contas", json={"email": "ana@exemplo.com", "senha": SENHA,
                                   "aceite_termos": True})
+    cliente.post("/sessao", json={"email": "ana@exemplo.com", "senha": SENHA})
     _enviar(cliente)
     resposta = cliente.get("/historico")
     assert resposta.status_code == 403

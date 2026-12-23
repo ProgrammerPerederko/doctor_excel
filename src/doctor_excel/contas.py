@@ -89,6 +89,24 @@ def normalizar_email(email: str) -> str:
 def _validar(email: str, senha: str) -> None:
     if len(email) > EMAIL_MAXIMO or not _EMAIL.match(email):
         raise EmailInvalido("Digite um e-mail válido, como nome@empresa.com.")
+    _validar_senha(senha)
+
+
+def validar_cadastro(email: str, senha: str) -> str:
+    """Confere o e-mail e a senha de um cadastro e devolve o e-mail normalizado. Não olha
+    o banco: a resposta é a mesma exista ou não uma conta com esse e-mail."""
+    email = normalizar_email(email)
+    _validar(email, senha)
+    return email
+
+
+def buscar_usuario(conexao: sqlite3.Connection, email: str) -> Usuario | None:
+    linha = conexao.execute(f"SELECT {_COLUNAS_DO_USUARIO} FROM usuarios u WHERE u.email = ?",
+                            (normalizar_email(email),)).fetchone()
+    return _usuario(linha)
+
+
+def _validar_senha(senha: str) -> None:
     if len(senha) < SENHA_MINIMA:
         raise SenhaFraca(f"A senha precisa ter pelo menos {SENHA_MINIMA} caracteres.")
     if len(senha) > SENHA_MAXIMA:
@@ -286,20 +304,25 @@ def redefinir_senha(conexao: sqlite3.Connection, token: str, nova_senha: str) ->
     e-mail fica confirmado (o link chegou na caixa de entrada da pessoa)."""
     if not token or len(token) > 100:
         return None
+    # Só a senha: o e-mail guardado pode ser de uma conta antiga, de antes da validação
+    # de hoje, e isso não pode impedir a troca de senha.
+    _validar_senha(nova_senha)
+    senha_hash = _HASHER.hash(nova_senha)  # antes da transação: o Argon2 é lento de propósito
     agora = _agora().isoformat()
-    linha = conexao.execute(
-        f"SELECT {_COLUNAS_DO_USUARIO} FROM redefinicoes_senha r "
-        "JOIN usuarios u ON u.id = r.usuario_id WHERE r.token_hash = ? AND r.expira_em > ?",
-        (_hash_do_token(token), agora)).fetchone()
-    usuario = _usuario(linha)
-    if usuario is None:
-        return None
-    _validar(usuario.email, nova_senha)
     with conexao:
-        conexao.execute("DELETE FROM redefinicoes_senha WHERE usuario_id = ?", (usuario.id,))
-        conexao.execute("DELETE FROM sessoes WHERE usuario_id = ?", (usuario.id,))
+        # Conferir e gastar o link num comando só: dois pedidos ao mesmo tempo com o mesmo
+        # link não passam os dois (com um SELECT antes do DELETE, passariam).
+        linha = conexao.execute(
+            "DELETE FROM redefinicoes_senha WHERE token_hash = ? AND expira_em > ? "
+            "RETURNING usuario_id", (_hash_do_token(token), agora)).fetchone()
+        if linha is None:
+            return None
+        (usuario_id,) = linha
+        conexao.execute("DELETE FROM redefinicoes_senha WHERE usuario_id = ?", (usuario_id,))
+        conexao.execute("DELETE FROM sessoes WHERE usuario_id = ?", (usuario_id,))
         conexao.execute(
             "UPDATE usuarios SET senha_hash = ?, "
             "email_confirmado_em = COALESCE(email_confirmado_em, ?) WHERE id = ?",
-            (_HASHER.hash(nova_senha), agora, usuario.id))
-    return Usuario(usuario.id, usuario.email, True)
+            (senha_hash, agora, usuario_id))
+    return _usuario(conexao.execute(
+        f"SELECT {_COLUNAS_DO_USUARIO} FROM usuarios u WHERE u.id = ?", (usuario_id,)).fetchone())

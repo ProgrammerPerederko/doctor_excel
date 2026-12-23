@@ -610,7 +610,7 @@ async function verificarSessao() {
   }
   if (window.location.hash === "#historico") abrirHistorico();
   if (voltaDoLink === "ok") {
-    avisar("E-mail confirmado! A partir de agora, suas planilhas entram no histórico.", { sucesso: true });
+    avisar("Conta ativada! Você já entrou, e a partir de agora suas planilhas entram no histórico.", { sucesso: true });
   } else if (voltaDoLink === "invalida") {
     avisar("Esse link é inválido ou já venceu. Entre na sua conta e peça outro.");
   }
@@ -654,15 +654,20 @@ async function entrar() {
   if (problema) return mostrarErroDeEntrada(problema);
 
   const botao = $("#entrada-enviar");
-  const textoOriginal = botao.textContent;
   botao.disabled = true;
   botao.textContent = modoEntrada === "criar" ? "Criando conta…" : "Entrando…";
   try {
-    const rota = modoEntrada === "criar" ? "/contas" : "/sessao";
-    const corpo = modoEntrada === "criar"
-      ? { email, senha, aceite_termos: $("#entrada-aceite").checked }
-      : { email, senha };
-    const dados = await pedirJson("POST", rota, corpo);
+    if (modoEntrada === "criar") {
+      // O cadastro não entra na conta: a resposta é sempre a mesma, para não revelar
+      // quem já tem conta. Quem entra é quem abre o link que vai por e-mail.
+      await pedirJson("POST", "/contas", { email, senha, aceite_termos: $("#entrada-aceite").checked });
+      $("#form-entrada").reset();
+      trocarModo("entrar");
+      $("#entrada-email").value = email;
+      avisar(`Pronto! Mandamos um e-mail para ${email}. Abra o link para ativar a conta e entrar (confira também o spam).`, { sucesso: true });
+      return;
+    }
+    const dados = await pedirJson("POST", "/sessao", { email, senha });
     $("#form-entrada").reset();
     mostrarErroDeEntrada(null);
     lembrarSemConta(false);
@@ -674,7 +679,7 @@ async function entrar() {
     $("#entrada-senha").select();
   } finally {
     botao.disabled = false;
-    botao.textContent = textoOriginal;
+    botao.textContent = modoEntrada === "criar" ? "Criar conta" : "Entrar";  // o modo pode ter mudado
   }
 }
 

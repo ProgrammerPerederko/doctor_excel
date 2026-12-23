@@ -118,10 +118,11 @@ def test_x_forwarded_for_usa_o_ultimo_ip(tmp_path, monkeypatch):
 
 
 def test_https_do_proxy_deixa_o_cookie_secure_e_liga_o_hsts(cliente_atras_do_proxy):
-    resposta = cliente_atras_do_proxy.post(
-        "/contas", json={"email": "ana@exemplo.com", "senha": "cabo-flexivel-2,5mm",
-                         "aceite_termos": True},
-        headers={"fly-client-ip": "200.1.2.3", "x-forwarded-proto": "https"})
+    cabecalhos = {"fly-client-ip": "200.1.2.3", "x-forwarded-proto": "https"}
+    credenciais = {"email": "ana@exemplo.com", "senha": "cabo-flexivel-2,5mm"}
+    cliente_atras_do_proxy.post("/contas", json={**credenciais, "aceite_termos": True},
+                                headers=cabecalhos)
+    resposta = cliente_atras_do_proxy.post("/sessao", json=credenciais, headers=cabecalhos)
     assert "secure" in resposta.headers["set-cookie"].lower()
     assert "strict-transport-security" in resposta.headers
 

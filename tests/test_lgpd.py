@@ -31,7 +31,12 @@ def cliente(banco, caixa):
 
 
 def _cadastrar(cliente, aceite=True, email="ana@exemplo.com"):
-    return cliente.post("/contas", json={"email": email, "senha": SENHA, "aceite_termos": aceite})
+    """Cria a conta e entra nela (o cadastro em si não entra mais na conta)."""
+    resposta = cliente.post("/contas", json={"email": email, "senha": SENHA,
+                                             "aceite_termos": aceite})
+    if resposta.status_code == 202:
+        cliente.post("/sessao", json={"email": email, "senha": SENHA})
+    return resposta
 
 
 def _confirmar(cliente, caixa):
@@ -144,8 +149,12 @@ def test_excluir_conta_apaga_tudo(cliente, caixa, banco):
     for tabela in ("usuarios", "sessoes", "confirmacoes_email", "historico"):
         assert con.execute(f"SELECT COUNT(*) FROM {tabela}").fetchone() == (0,), tabela
     con.close()
-    # o e-mail fica livre para uma conta nova
-    assert _cadastrar(cliente).status_code == 201
+    # o e-mail fica livre para uma conta nova: ela é criada e recebe o link de ativação
+    assert _cadastrar(cliente).status_code == 202
+    con = banco()
+    assert con.execute("SELECT COUNT(*) FROM usuarios").fetchone() == (1,)
+    con.close()
+    assert "/confirmar-email?token=" in caixa[-1].texto
 
 
 def test_excluir_conta_pede_a_senha(cliente):
