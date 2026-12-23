@@ -85,6 +85,7 @@ planilha ──► bronze ──────────► qualidade ──► 
 | `exportacao.py` | Excel e CSV tratados, sem injeção de fórmula |
 | `persistencia.py` + `sql/schema.sql` | banco SQLite com as camadas, o diagnóstico e as alterações |
 | `papeis.py` | o que cada coluna representa (data de entrega, frete, cliente...) |
+| `coerencia.py` | dados impossíveis: datas fora de ordem (entrega antes do pedido) e negativos onde não pode (custo, salário); aparecem no diagnóstico e ficam fora dos indicadores |
 | `areas.py` | de que área é a planilha (logística, vendas, financeiro, estoque e compras, RH) |
 | `indicadores.py` | camada gold: catálogo de KPIs por área e sugestões |
 | `api.py` + `web/` | API (FastAPI): `/diagnostico`, `/tratamento`, `/tratamento/download`, `/contas`, `/sessao`; e o site |

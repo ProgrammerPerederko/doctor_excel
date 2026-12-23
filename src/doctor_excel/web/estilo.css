@@ -225,6 +225,7 @@ details[open] summary { margin-bottom: var(--espaco-8); }
 .sugestao { border: 1.5px dashed var(--cor-borda); border-radius: var(--raio-lg); padding: 20px;
   display: flex; flex-direction: column; gap: var(--espaco-8); background: transparent; }
 .falta { font-size: 13px; line-height: 20px; }
+.aviso-impossiveis { margin: 0 0 var(--espaco-16); padding: var(--espaco-12) var(--espaco-16); border-radius: var(--raio-md); background: var(--cor-media-suave); color: var(--cor-sobre-media); font-size: 14px; line-height: 20px; }
 .falta strong { color: var(--cor-media); font-weight: 600; }
 
 .alteracoes { display: flex; flex-direction: column; gap: var(--espaco-16); }

@@ -66,13 +66,31 @@ def _como_data(valor: object) -> pd.Timestamp | None:
 
 # ---------- tipo da coluna ----------
 
+def _chave(valor: object) -> tuple[type, object]:
+    """Chave para lembrar conversões. O tipo entra junto: 1, 1.0 e True têm o mesmo hash."""
+    return type(valor), valor
+
+
+def _convertidos(valores: pd.Series, converter) -> pd.Series:
+    """Converte cada valor DIFERENTE uma vez só. Numa coluna de 50 mil datas, a mesma data
+    aparece centenas de vezes: interpretar cada célula de novo era o que deixava lento."""
+    lembrados = {}
+    resultado = []
+    for valor in valores:
+        chave = _chave(valor)
+        if chave not in lembrados:
+            lembrados[chave] = converter(valor)
+        resultado.append(lembrados[chave])
+    return pd.Series(resultado, index=valores.index, dtype=object)
+
+
 def inferir_tipo(serie: pd.Series) -> TipoColuna:
     preenchidos = serie.dropna()
     if preenchidos.empty:
         return TipoColuna.TEXTO
-    if preenchidos.map(lambda v: _como_numero(v) is not None).mean() >= PROPORCAO_DO_TIPO:
+    if _convertidos(preenchidos, _como_numero).notna().mean() >= PROPORCAO_DO_TIPO:
         return TipoColuna.NUMERO
-    if preenchidos.map(lambda v: _como_data(v) is not None).mean() >= PROPORCAO_DO_TIPO:
+    if _convertidos(preenchidos, _como_data).notna().mean() >= PROPORCAO_DO_TIPO:
         return TipoColuna.DATA
     return TipoColuna.TEXTO
 
@@ -109,11 +127,15 @@ def converter_tipos(
             continue
         converter, motivo_convertido, motivo_falha, dtype = _CONVERSORES[tipo]
         novos = []
-        for linha, valor in zip(dados[COLUNA_LINHA_ORIGEM], dados[nome], strict=True):
+        preenchidos = dados[nome].dropna()
+        ja_convertidos = dict(zip(preenchidos.index, _convertidos(preenchidos, converter),
+                                  strict=True))
+        for indice, linha, valor in zip(dados.index, dados[COLUNA_LINHA_ORIGEM], dados[nome],
+                                        strict=True):
             if pd.isna(valor):
                 novos.append(None)
                 continue
-            novo = converter(valor)
+            novo = ja_convertidos[indice]
             if novo is None:
                 alteracoes.append(Alteracao(int(linha), nome, valor, None, motivo_falha))
             elif isinstance(valor, str):
